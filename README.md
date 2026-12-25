@@ -42,7 +42,7 @@
 ## 安装
 
 ```bat
-git clone <你的仓库地址> fit-overlay
+git clone https://github.com/aNte1Ku-AI/fit-overlay.git fit-overlay
 cd fit-overlay
 python -m venv .venv
 .venv\Scripts\activate
