@@ -1,0 +1,214 @@
+# fit-overlay · 跑步视频数据叠加工具
+
+把 Garmin / GPX 的跑步数据叠加到视频上：**透明数据图层、视频↔数据自动对齐、实时预览可拖拽编辑、Whisper 中文字幕、区段进度条**。默认只输出剪映专业版能直接用的素材（透明 `.mov` + `.srt`），最终合成在剪映里完成。
+
+![主界面](docs/screenshot-main.png)
+
+## 主要功能
+
+- **数据挂件**：时间卡（总用时 / 本组用时 / 第几组）、数值卡（距离、本组距离、配速、平均配速、速度、心率、步频、步幅、海拔、爬升）、曲线图、海拔剖面、轨迹图、区段名称、日期时间、实时天气事件。全部是独立挂件，可任意增删、拖拽位置、缩放、调透明度。
+- **文件输入**：支持把视频 / FIT / GPX **直接拖进窗口**（也可以拖入文件夹），或从目录选择；支持一个数据文件对应多个视频片段。
+- **设备与格式通用**：不挑拍摄设备——DJI（Osmo Nano / Action / Pocket / Air 等）、影石 Insta360、GoPro 等运动相机，相机，手机横拍 / 竖拍，以及录屏、剪辑软件导出的视频都能用。支持 `.mp4 .mov .m4v .mkv .avi .mts .m2ts .ts .3gp .3g2 .wmv .flv .webm .mpg .mpeg .vob .mod .tod`（ffmpeg 能解的都在列表内，拖进窗口即可）。竖拍 / 旋转元数据会自动转正，预览、透明图层、字幕坐标与合成成品方向一致；拍摄时间按「容器拍摄时间 → 文件名 `DJI_` / `VID_` / `IMG_` / `PXL_` 等」自动识别，容器把本地时间误写成 UTC 时以文件名为准；`.ts` / `.m2ts` 等格式抽帧内置兼容回退。
+- **自动对齐**：按「视频拍摄时间区段」与「FIT 记录区段」是否重合计偏移，也可以手动微调；没有 FIT 的片段仍能按视频时间显示日期 / 天气，或输出全透明。
+- **批量任务**：一次添加多条视频 / 数据，各自自动对齐、各自渲染；失败不影响其他片段；产物按 `01.mov`、`01.srt` 编号。
+- **字幕**：faster-whisper（默认 `large-v3` / `distil-large-v3`），词级时间戳切分长句、确定性解码、SRT 带 BOM 直接导入剪映；不需要字幕功能时无需下载模型。
+- **进度条**：支持按时间 / 距离 / 百分比，自定义分段与颜色；可合并进同一个透明图层，也可单独输出。
+- **界面**：无边框现代化三栏布局（自绘标题栏：拖动移动、双击最大化/还原、四边拖拽缩放，最小化 / 最大化 / 关闭按钮在标题栏右侧），4 套界面皮肤（石墨 / 云白 / 深海 / 星云）、6 套图层风格、实时预览、时间轴播放与跳转、快捷键（空格播放、方向键微调挂件、Del 删除）；窗口尺寸随屏幕分辨率与缩放比自适应。
+- **输出**：透明图层默认 `qtrle`（剪映支持 Alpha），可选 ProRes 4444 / PNG 序列；默认不合成成片，也可勾选「另外输出完整成品视频」。
+
+## 环境要求
+
+- Windows 10 / 11（「启动.bat」「回收站清理」等使用 Windows 接口；核心界面与命令行在 macOS / Linux 也可运行，未在真机实测）
+- Python 3.10+（开发使用 3.13）
+- `ffmpeg`：优先使用系统 PATH 中的 ffmpeg，没有时会使用 `imageio-ffmpeg` 自带二进制
+- 推荐配合 **剪映专业版** 导入透明图层与字幕
+
+### 不同硬件怎么跑
+
+| 硬件 | 支持情况 | 说明 |
+|---|---|---|
+| CPU（任意 x64） | ✅ | 图层渲染纯 CPU（PIL + numpy）；并行进程数按 CPU 核数与可用内存自动决定 |
+| 内存 8 GB+ | ✅ | 推荐；4 GB 机器建议只跑 1080p 短片（并行进程会自动收缩） |
+| NVIDIA 显卡 | ✅ 加速 | 字幕 CUDA（float16）；成品合成自动用 `h264_nvenc` |
+| AMD 显卡 / 核显 | ✅ 可用 | 字幕走 CPU int8（能用但较慢，界面会提示换 `medium` / `small`）；合成自动探测 `h264_amf`，不可用回退 `libx264` |
+| Intel 核显 / 无独显 | ✅ 可用 | 字幕走 CPU int8；合成依次探测 `h264_qsv` → `libx264` |
+| 磁盘 | ⚠️ 看帧率 | 默认 1 fps 很省空间；「与视频一致（30/60 fps）」会生成大量 PNG，生成前会二次确认，空间不足直接拦截 |
+
+- 编码器不是只看 `ffmpeg -encoders`（那只是编译列表）：程序会**实际试编码**再决定，NVIDIA / AMD / Intel 编码器失败时自动降级 `libx264`，不会中途报错。
+- 并行渲染默认值：`min(CPU核数-2, 12, 帧数/25)`，再按「可用内存 − 1GB」逐进程收缩；可用环境变量 `FIT_OVERLAY_WORKERS=4` 手动压低上限。
+- 字幕加速只支持 NVIDIA CUDA（faster-whisper / CTranslate2 的限制）；没有 NVIDIA 显卡时转写直接走 CPU int8，不再反复尝试加载 CUDA。
+- 极老的 CPU（不支持 AVX2）可能装不上 `faster-whisper` 依赖的 `ctranslate2` / `onnxruntime`；这种机器可以只装图层渲染所需依赖（`pip install fitparse gpxpy Pillow numpy imageio-ffmpeg tqdm PySide6`），不使用字幕功能即可。
+
+## 安装
+
+```bat
+git clone <你的仓库地址> fit-overlay
+cd fit-overlay
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e .
+```
+
+如果要用 GPU 加速字幕识别：
+
+```bat
+pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
+```
+
+> 首次使用字幕功能时会自动下载 faster-whisper 模型到 `models/`（默认走 `hf-mirror.com` 镜像并禁用 Xet）。不需要字幕功能可以不下载。
+
+## 启动
+
+图形界面（任选一种）：
+
+```bat
+fit-overlay gui
+```
+
+或：
+
+```bat
+python -m fit_overlay gui
+```
+
+也可以直接双击项目根目录的 `启动GUI.pyw`（无命令行黑窗口），或运行 `启动.bat`（会按顺序自动探测：`FIT_OVERLAY_PYTHON` 环境变量 → 项目 `.venv` → 本机已装的 Python）。
+
+**首次启动**会先弹出「选择素材默认位置」：选一个根目录（默认建议 `用户目录\跑步素材`，可新建文件夹），程序会在其下自动创建 `视频 / 数据 / 图层 / 字幕 / 素材` 五个子文件夹并把根目录写入 `layout.json`；不确认目录无法进入主界面（直接关闭对话框会退出，不会写配置）。
+
+之后想换位置：右侧 **输出** 页 → **素材目录** → **更改目录…**，立即生效并保存到 `layout.json` 的 `paths.root`。修改其它设置后关闭窗口或点「保存布局」同样会写入项目根目录的 `layout.json`。想参考默认配置可以看 `layout.example.json`。
+
+## 快速上手（图形界面）
+
+1. 在左侧「任务列表」点 **管理任务…** 添加视频，或把视频 / FIT / GPX **直接拖进窗口**；数据文件会自动按时间对齐到对应视频。
+2. 在任务列表选中一条任务，中间出现实时预览：拖动挂件移动、滚轮缩放、点击选中。
+3. 右侧页签调整细节：
+   - **挂件**：增删挂件、改位置 / 大小 / 透明度 / 样式 / 数据项；
+   - **区段**：填写起止时间并命名，或从 FIT 的圈一键导入，用于进度条分段；
+   - **字幕**：开关、模型、语言、每行字数；
+   - **输出**：素材默认位置（更改目录）、编码、帧率、是否合并图层、是否输出校对预览片；
+   - **事件·天气**：事件日期时刻来源与天气选项。
+4. 在左侧「运行」条选择快捷模式或勾选生成内容，点 **开始生成**。完成后点「打开图层目录」即可找到透明 `.mov`。
+
+## 工作流：fit-overlay 只做素材，最终合成在剪映
+
+默认 `do_composite` 关闭，只交付剪映能直接用的素材：
+
+| 产物 | 用途 |
+|---|---|
+| `图层\<片名>.mov` 或 `图层\01.mov` | 数据图层（透明，拖到主轨上方） |
+| `图层\进度条\<片名>.mov` | 单独输出的进度条图层 |
+| `字幕\<片名>.srt`（带 BOM） | 剪映「文本 → 导入字幕」 |
+| `素材\<片名>_预览.mp4` | 开头若干秒的校对片，确认对齐与排版 |
+| `素材\<片名>_剪映导入说明.txt` | 可选：本次产物清单与导入步骤 |
+
+剪映导入步骤：原始视频放主轨 → 透明图层拖到上方轨道并拉到与主轨同长、起点对齐 → 字幕走「文本 → 导入字幕」→ 按自己需要导出。图层自带 alpha 通道，**不需要抠像或混合模式**。
+
+> 若剪映把图层显示成不透明黑底：到「输出」页把 alpha 编码换成 **ProRes 4444** 重新生成。
+> 若时间轴或拖动异常：把「图层帧率」设为 **与视频一致** 再生成。
+
+需要完整成品时，勾选左侧「另外输出完整成品视频」，字幕会一起烧录到 `素材\` 目录。
+
+## 批量模式
+
+左侧「任务列表」就是批量入口：
+
+- 添加多个视频 / 数据后，按真实时间区段自动配对；一个 FIT 可以配多个视频片段；
+- 行顺序 = 产物编号，可上移 / 下移；「偏移」列默认自动，双击可手填数值；
+- 选中任意一行，预览区立即切到那条视频（布局所有片段共用）；
+- 「开始生成」逐条处理，单条失败不影响其余片段。
+
+批量产物命名：`图层\01.mov`、`图层\进度条\01.mov`、`字幕\01.srt`、`素材\01_说明.txt`。命令行同样可用：
+
+```bat
+python -m fit_overlay batch                          :: 视频目录 × 数据目录自动配对
+python -m fit_overlay batch 01.mp4 02.mp4 --fits a.fit b.fit --subs
+```
+
+**没有 FIT 数据的时间段**，数据挂件（配速 / 心率 / 地图等）默认不再显示，不会把最后一帧数据糊在画面上；日期时间 / 事件挂件仍按视频真实时刻显示。
+
+## 目录结构
+
+默认都落在项目目录下（可在 `layout.json` 的 `paths` 里把 `root` 指到其他素材根目录）：
+
+```text
+fit-overlay/
+├─ 视频/            原始视频
+├─ 数据/            FIT / GPX 数据
+├─ 图层/            输出：透明数据图层
+│  └─ 进度条/       单独输出的进度条图层
+├─ 字幕/            输出：配对字幕 SRT
+├─ 素材/            校对预览片、导入说明、成品
+├─ src/fit_overlay/ 源代码
+├─ tests/           开发自检脚本
+├─ docs/            界面截图
+├─ 启动GUI.pyw / 启动.bat
+├─ pyproject.toml
+├─ layout.example.json  默认布局示例
+└─ layout.json      本机配置（不提交到 Git；首次保存后生成）
+```
+
+## 命令行
+
+安装后可执行 `fit-overlay <子命令>`，或使用 `python -m fit_overlay <子命令>`：
+
+| 命令 | 作用 |
+|---|---|
+| `fit <文件>` | 解析 FIT/GPX，打印距离 / 配速 / 心率 / GPS 摘要 |
+| `align <视频> <fit>` | 计算时间轴偏移；`--preview 600` 生成第 600 秒的校验帧 |
+| `overlay <视频> <fit>` | 渲染透明数据图层 |
+| `subs <视频>` | Whisper 转写 → SRT（可选 ASS） |
+| `progress <视频>` | 生成进度条透明图层（`--mode time/distance/percent`） |
+| `composite <视频> --layers a.mov b.mov --out x.mp4` | 把图层合成到视频（可 `--burn-subs`） |
+| `all <视频> <fit>` | 一键生成图层 + 字幕 + 进度条（`--layer-only` 只出图层） |
+| `batch` | 按目录批量配对，或显式指定多个视频 / FIT |
+| `gui` | 启动图形界面 |
+
+常用参数：`--offset 秒`、`--fps 1`、`--encoder auto|h264_nvenc|h264_amf|h264_qsv|libx264|av1_nvenc`、`--cq 23`、`--clean-frames`。
+
+## 对齐原理
+
+- `offset` 定义为：**跑步时刻 = 视频时刻 + offset**（即 FIT 起点 − 视频拍摄起点）。
+- 自动对齐优先使用视频创建时间与 FIT 起点时间；相机 / 手机 / 运动相机的拍摄时间依次取自 QuickTime 拍摄时间、容器 `mvhd`、文件名（`DJI_YYYYMMDDHHMMSS…`、`VID_YYYYMMDD_HHMMSS…`、`IMG_…`、`PXL_…` 等，按本地时区）；若容器把本地钟面时间误写成 UTC，会自动按文件名纠正并在日志里注明。都识别不到时再用 `--offset` 手动指定。
+- `progress --mode distance` 依赖视频时间轴与原片一致，剪辑后请改用 `time` / `percent`。
+- 输出图层时长与原视频严格对应（末帧时长按时间轴量化修正）；视频中超出 FIT 记录范围的部分，数据挂件默认不显示（可在输出页关闭「没有 FIT 数据的片段输出为全透明」）。
+
+## 配置说明（layout.json）
+
+- `widgets[]`：独立挂件，`type` 为 `time / value / chart / elevation / map / progress / segment / datetime / event`，各有 `x`/`y`（0~1 画布比例）、`scale`、`alpha`、`enabled`、`opts`。
+- 所有尺寸按 1080p 参考像素定义，按视频高度自动缩放（720p / 1080p / 4K 通用）。
+- `segments[]`：进度条区段 `{start, end, name}`（视频秒）。
+- `paths`：素材根目录与各子目录位置；不配置时使用项目目录。
+- `layout.json` 由程序自动读写；`layout.example.json` 是默认配置示例。
+
+## 常见问题
+
+- **模型下载失败**：设置 `HF_ENDPOINT=https://hf-mirror.com`，或手动下载 faster-whisper 模型到 `models/`。
+- **AMD / Intel 显卡能用吗**：能。合成会自动探测 `h264_amf` / `h264_qsv`（不可用就用 `libx264`），图层渲染与显卡无关；但字幕加速只支持 NVIDIA CUDA，没有 N 卡时字幕走 CPU，建议在「字幕」页选 `medium` / `small`（页面会提示并给出「改用 medium」按钮）。
+- **字幕太慢**：CPU 上 `large-v3` 可能要数小时；没有 NVIDIA 显卡就选 `medium` 或 `small`。
+- **生成时提示磁盘空间不足**：把「输出 → 图层帧率」改回 `1 fps`（默认）或 `2 fps`，高帧率只建议校对短片段时用。
+- **字幕导入剪映乱码**：SRT 默认带 UTF-8 BOM，用「文本 → 导入字幕」导入。
+- **图层文件太大**：把 alpha 编码改成 `ProRes 4444`，或勾选编码后清理中间 PNG 帧。
+- **界面起不来**：在项目目录运行 `python -m fit_overlay gui` 查看报错；`启动GUI.pyw` 启动失败会在项目根生成 `启动错误.log`。`启动.bat` 为 GBK 编码，请勿另存为 UTF-8。
+
+## 开发与自检
+
+测试脚本位于 `tests/`，部分为无素材可跑的自检，部分依赖真实视频 / FIT 与本地 `layout.json`：
+
+```bash
+set PYTHONPATH=src
+python tests/_isobmff_check.py
+python tests/_pair_align_check.py
+python tests/_lap_segment_check.py
+python tests/_offset_direction_check.py
+python tests/_value_lap_check.py
+```
+
+生成供开发用的合成 FIT：
+
+```bash
+python tests/make_test_fit.py 数据/test_run.fit
+```
+
+## 许可
+
+[MIT](LICENSE)

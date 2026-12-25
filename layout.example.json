@@ -1,0 +1,305 @@
+{
+  "version": 2,
+  "fps": 1,
+  "style": {
+    "theme": "pure",
+    "panel_mode": "none",
+    "panel_bg": "#00000000",
+    "panel_border": "#00000000",
+    "panel_radius": 16,
+    "panel_padding": 16,
+    "panel_alpha": 1.0,
+    "panel_shadow": false,
+    "panel_gradient": false,
+    "text_outline": 0.66,
+    "text_glow": 0.0,
+    "accent_bar": false,
+    "line_color": "#FFFFFF4D",
+    "text": "#FFFFFF",
+    "text_dim": "#FFFFFFD9",
+    "grid": "#FFFFFF2E",
+    "route": "#FFFFFF8C",
+    "route_done": "#FF7A45",
+    "map_dot": "#FFFFFF",
+    "accent": "#FF7A45",
+    "font": {
+      "regular": null,
+      "bold": null
+    }
+  },
+  "widgets": [
+    {
+      "id": "map_4609ae",
+      "type": "map",
+      "enabled": true,
+      "x": 0.7552,
+      "y": 0.05,
+      "scale": 1.0,
+      "opts": {
+        "size": 420,
+        "km_ticks": true,
+        "show_title": true,
+        "route_color": "#FFFFFF5C",
+        "done_color": "#FF7A45"
+      }
+    },
+    {
+      "id": "time_085646",
+      "type": "time",
+      "enabled": true,
+      "x": 0.0312,
+      "y": 0.6,
+      "scale": 1.0,
+      "opts": {
+        "show": "both",
+        "label": "用时",
+        "total_label": "总",
+        "show_lap": true,
+        "color": "#FFFFFF"
+      }
+    },
+    {
+      "id": "value_e1e480",
+      "type": "value",
+      "enabled": true,
+      "x": 0.0312,
+      "y": 0.7333,
+      "scale": 1.0,
+      "opts": {
+        "metric": "distance",
+        "label": "",
+        "unit": "km",
+        "color": "#4EA8FF",
+        "dec": -1,
+        "accent_bar": true,
+        "label_above": true,
+        "primary": "auto",
+        "show_lap": true,
+        "sub_unit": null
+      }
+    },
+    {
+      "id": "value_712e86",
+      "type": "value",
+      "enabled": true,
+      "x": 0.124,
+      "y": 0.7333,
+      "scale": 1.0,
+      "opts": {
+        "metric": "pace",
+        "label": "",
+        "unit": "/km",
+        "color": "#FF7A45",
+        "dec": -1,
+        "accent_bar": true,
+        "label_above": true,
+        "primary": "auto",
+        "show_lap": true,
+        "sub_unit": null
+      }
+    },
+    {
+      "id": "value_f17f00",
+      "type": "value",
+      "enabled": true,
+      "x": 0.2167,
+      "y": 0.7333,
+      "scale": 1.0,
+      "opts": {
+        "metric": "hr",
+        "label": "",
+        "unit": "bpm",
+        "color": "#FF4D6D",
+        "dec": -1,
+        "accent_bar": true,
+        "label_above": true,
+        "primary": "auto",
+        "show_lap": true,
+        "sub_unit": null
+      }
+    },
+    {
+      "id": "value_73bb20",
+      "type": "value",
+      "enabled": true,
+      "x": 0.3094,
+      "y": 0.7333,
+      "scale": 1.0,
+      "opts": {
+        "metric": "cadence",
+        "label": "",
+        "unit": "spm",
+        "color": "#36CFC9",
+        "dec": -1,
+        "accent_bar": true,
+        "label_above": true,
+        "primary": "auto",
+        "show_lap": true,
+        "sub_unit": null
+      }
+    },
+    {
+      "id": "value_84d2d9",
+      "type": "value",
+      "enabled": true,
+      "x": 0.4021,
+      "y": 0.7333,
+      "scale": 1.0,
+      "opts": {
+        "metric": "stride",
+        "label": "",
+        "unit": "m",
+        "color": "#7BE0A6",
+        "dec": -1,
+        "accent_bar": true,
+        "label_above": true,
+        "primary": "auto",
+        "show_lap": true,
+        "sub_unit": null
+      }
+    },
+    {
+      "id": "value_97534a",
+      "type": "value",
+      "enabled": true,
+      "x": 0.4948,
+      "y": 0.7333,
+      "scale": 1.0,
+      "opts": {
+        "metric": "alt",
+        "label": "",
+        "unit": "m",
+        "color": "#9B8CFF",
+        "dec": -1,
+        "accent_bar": true,
+        "label_above": true,
+        "primary": "auto",
+        "show_lap": true,
+        "sub_unit": null
+      }
+    },
+    {
+      "id": "elevation_f27cd2",
+      "type": "elevation",
+      "enabled": true,
+      "x": 0.0312,
+      "y": 0.8352,
+      "scale": 1.0,
+      "opts": {
+        "title": "海拔变化",
+        "width": 1150,
+        "height": 104,
+        "color": "#9B8CFF",
+        "todo_color": "#FFFFFF8C",
+        "x_axis": "distance",
+        "smooth": 7,
+        "fill": true,
+        "grid": true,
+        "show_value": true,
+        "show_ascent": true,
+        "show_range": true
+      }
+    },
+    {
+      "id": "event_96bf36",
+      "type": "event",
+      "enabled": true,
+      "x": 0.825,
+      "y": 0.0333,
+      "scale": 1.0,
+      "opts": {
+        "width": 330,
+        "color": "#FFFFFF",
+        "icon_color": "#FFD79A",
+        "show_date": true,
+        "show_weekday": true,
+        "show_clock": true,
+        "show_time": true,
+        "show_temp": true,
+        "show_wind": true,
+        "show_humidity": true,
+        "show_place": false,
+        "live_weather": true
+      }
+    }
+  ],
+  "progress": {
+    "enabled": true,
+    "x": 0.020833333333333332,
+    "y": 0.9648148148148148,
+    "width": 1840,
+    "height": 12,
+    "radius": 6,
+    "bg_color": "#FFFFFF26",
+    "fill_color": "#FF7A45",
+    "mode": "distance",
+    "label": "distance",
+    "label_position": "above-left",
+    "km_ticks": true,
+    "tick_color": "#FFFFFF59",
+    "style": "solid",
+    "show_segments": true,
+    "segment_gap": 6,
+    "segment_names": true,
+    "segment_font": 20
+  },
+  "segments": [],
+  "weather": {
+    "auto": true,
+    "timeout": 8.0,
+    "time_source": "fit",
+    "manual": {
+      "desc": "",
+      "icon": "",
+      "temp": "",
+      "apparent": "",
+      "wind": "",
+      "humidity": "",
+      "place": ""
+    }
+  },
+  "subtitles": {
+    "enabled": false,
+    "model": "large-v3",
+    "language": "zh",
+    "initial_prompt": "这是一段中文跑步视频。马拉松、配速、公里、心率、步频、跑姿、补给。",
+    "max_line": 18,
+    "max_duration": 6.0,
+    "merge_short": 0.8,
+    "vad": true,
+    "audio_delay": 0.0,
+    "bom": true,
+    "burn": true
+  },
+  "paths": {
+    "root": "",
+    "video": "视频",
+    "data": "数据",
+    "layers": "图层",
+    "subs": "字幕",
+    "assets": "素材"
+  },
+  "output": {
+    "encoder": "auto",
+    "cq": 23,
+    "codec": "qtrle",
+    "out_fps": 0,
+    "clean_frames": true,
+    "single_layer": true,
+    "generate": {
+      "do_overlay": true,
+      "do_progress": true,
+      "do_subs": false
+    },
+    "write_notes": false,
+    "export_srt": true,
+    "export_ass": true,
+    "export_layers": true,
+    "composite": false,
+    "preview_clip": false,
+    "preview_seconds": 20,
+    "strict_data": true,
+    "grace": 1.0,
+    "batch_preview": false
+  }
+}

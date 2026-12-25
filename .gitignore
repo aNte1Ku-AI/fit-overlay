@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+envs/
+
+# 本机配置、模型与运行缓存
+layout.json
+.cache/
+models/
+runtime/
+启动错误.log
+*.log
+
+# 素材与渲染产物（体积大，且含个人视频 / 位置数据）
+/视频/
+/数据/*
+!/数据/test_run.fit
+/素材/
+/图层/
+/字幕/
+
+# 测试产物（保留脚本，不上传生成的视频 / 截图 / 音频）
+tests/*.png
+tests/*.mp4
+tests/*.wav
+tests/*.flac
+tests/_tmp*/
+tests/_subs_new/
+tests/_subs_diag_out.json
+tests/make_shortcut.py
+tests/make_shortcut_com.py
+tests/test_gui.py
