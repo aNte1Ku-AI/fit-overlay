@@ -80,7 +80,10 @@ pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
 5. 验证安装：.venv\Scripts\python.exe -c "import fit_overlay, PySide6, numpy, PIL; print('OK')"
 6. 启动图形界面：.venv\Scripts\python.exe -m fit_overlay --project D:\fit-overlay gui
    首次启动会弹出「选择素材默认位置」：请告诉我选哪里（建议 D:\跑步素材，它会自动创建 视频/数据/图层/字幕/素材 子目录）。
-7. 最后用中文总结：装到了哪里、以后怎么再次打开（可帮我在桌面建一个快捷方式指向 启动GUI.pyw）、哪些步骤成功了、有没有需要我手动确认的地方。
+7. 创建桌面快捷方式（让以后能像普通软件一样双击打开）：
+   .venv\Scripts\python.exe -m fit_overlay --project D:\fit-overlay shortcut
+   会在桌面生成 fit-overlay.lnk，双击直接进入图形界面。
+8. 最后用中文总结：装到了哪里、以后怎么再次打开、哪些步骤成功了、有没有需要我手动确认的地方。
 
 注意：不要修改项目源码；需要管理员权限或要下载大文件（如 1.5–3 GB 字幕模型）之前先问我。
 ```
@@ -101,7 +104,9 @@ fit-overlay gui
 python -m fit_overlay gui
 ```
 
-也可以直接双击项目根目录的 `启动GUI.pyw`（无命令行黑窗口），或运行 `启动.bat`（会按顺序自动探测：`FIT_OVERLAY_PYTHON` 环境变量 → 项目 `.venv` → 本机已装的 Python）。
+也可以直接双击项目根目录的 `启动GUI.pyw`（无命令行黑窗口；若项目里有 `.venv`，会自动切换到 `.venv` 的 pythonw 启动），或运行 `启动.bat`（会按顺序自动探测：`FIT_OVERLAY_PYTHON` 环境变量 → 项目 `.venv` → 本机已装的 Python）。
+
+想要桌面快捷方式：安装完依赖后双击项目根目录的 `创建桌面快捷方式.bat`（或执行 `fit-overlay shortcut` / `.venv\Scripts\python.exe -m fit_overlay --project <项目目录> shortcut`），会在桌面生成 `fit-overlay.lnk`（带 `icon.ico` 图标，双击直接打开图形界面、不弹黑窗口）。以后挪动了项目目录，删掉旧快捷方式重新生成即可。
 
 **首次启动**会先弹出「选择素材默认位置」：选一个根目录（默认建议 `用户目录\跑步素材`，可新建文件夹），程序会在其下自动创建 `视频 / 数据 / 图层 / 字幕 / 素材` 五个子文件夹并把根目录写入 `layout.json`；不确认目录无法进入主界面（直接关闭对话框会退出，不会写配置）。
 
@@ -171,7 +176,7 @@ fit-overlay/
 ├─ src/fit_overlay/ 源代码
 ├─ tests/           开发自检脚本
 ├─ docs/            界面截图
-├─ 启动GUI.pyw / 启动.bat
+├─ 启动GUI.pyw / 启动.bat / 创建桌面快捷方式.bat
 ├─ pyproject.toml
 ├─ layout.example.json  默认布局示例
 └─ layout.json      本机配置（不提交到 Git；首次保存后生成）
@@ -192,6 +197,7 @@ fit-overlay/
 | `all <视频> <fit>` | 一键生成图层 + 字幕 + 进度条（`--layer-only` 只出图层） |
 | `batch` | 按目录批量配对，或显式指定多个视频 / FIT |
 | `gui` | 启动图形界面 |
+| `shortcut` | 在桌面创建图形界面快捷方式（Windows；可用 `--lnk 路径 --name 名称`） |
 
 常用参数：`--offset 秒`、`--fps 1`、`--encoder auto|h264_nvenc|h264_amf|h264_qsv|libx264|av1_nvenc`、`--cq 23`、`--clean-frames`。
 

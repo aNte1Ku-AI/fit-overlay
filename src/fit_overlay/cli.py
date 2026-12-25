@@ -102,6 +102,15 @@ def cmd_gui(args, project, layout, ff):
         return gui_main(project)
 
 
+def cmd_shortcut(args, project, layout, ff):
+    """在桌面创建启动图形界面的快捷方式（Windows）。"""
+    from .shortcut import create_shortcut
+    out = create_shortcut(project, lnk=args.lnk, name=args.name)
+    print(f"[快捷方式] 已创建：{out}")
+    print("  双击即可打开图形界面（无命令行黑窗口）")
+    return 0
+
+
 def cmd_fit(args, project, layout, ff):
     run = read_run(_resolve(project, "data", args.file))
     print(f"\n===== {run.source} =====")
@@ -401,6 +410,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("gui", help="启动图形界面")
     sp.set_defaults(func=cmd_gui)
+
+    sp = sub.add_parser("shortcut", help="在桌面创建图形界面快捷方式（Windows）")
+    sp.add_argument("--lnk", help="快捷方式输出路径（默认 桌面\\fit-overlay.lnk）")
+    sp.add_argument("--name", default="fit-overlay", help="快捷方式名称（默认 fit-overlay）")
+    sp.set_defaults(func=cmd_shortcut)
 
     sp = sub.add_parser("fit", help="解析 FIT/GPX 并显示摘要")
     sp.add_argument("file", help="数据文件（数据/ 目录下或绝对路径）")

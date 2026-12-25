@@ -7,6 +7,21 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# 如果项目里有 .venv，而当前不是由 .venv 的 pythonw 启动（比如系统 .pyw 关联指向
+# 没装依赖的 Python），自动切换到 .venv 的 pythonw 重新启动，避免双击报缺模块。
+_VENV_PYW = os.path.join(ROOT, ".venv", "Scripts", "pythonw.exe")
+try:
+    _self = os.path.normcase(os.path.abspath(sys.executable))
+    _want = os.path.normcase(os.path.abspath(_VENV_PYW))
+except Exception:  # noqa: BLE001
+    _self = _want = ""
+if os.path.isfile(_VENV_PYW) and _self != _want:
+    import subprocess
+    subprocess.Popen([_VENV_PYW, os.path.abspath(__file__), *sys.argv[1:]],
+                     cwd=ROOT, close_fds=True)
+    raise SystemExit(0)
+
 sys.path.insert(0, os.path.join(ROOT, "src"))
 os.chdir(ROOT)
 sys.argv = ["fit-overlay", "--project", ROOT, "gui"]
