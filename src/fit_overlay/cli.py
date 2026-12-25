@@ -193,7 +193,8 @@ def cmd_subs(args, project, layout, ff):
         initial_prompt=args.initial_prompt or sub_cfg.get("initial_prompt"),
         progress_cb=lambda m: print(f"[字幕] {m}"))
     print(f"[字幕] 共 {len(segs)} 条字幕")
-    print(f"[字幕] 输出: {srt}")
+    print(f"[字幕] 输出: {srt}" if srt is not None
+          else "[字幕] 未识别到语音，未生成字幕文件")
     return 0
 
 
@@ -346,7 +347,8 @@ def cmd_all(args, project, layout, ff):
             need_ass=not args.no_burn_subs,
             progress_cb=lambda m: print(f"[all] {m}"))
         ass_path = ass
-        print(f"[all] 字幕 {len(segs)} 条 → {srt}")
+        print(f"[all] 字幕 {len(segs)} 条 → {srt}" if srt is not None
+              else "[all] 未识别到语音，未生成字幕文件")
 
     # 3) 进度条
     if args.progress:

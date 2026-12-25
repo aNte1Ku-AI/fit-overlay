@@ -38,7 +38,7 @@ JIANYING_TIPS = """\
    直接叠在画面上，不需要抠像/混合模式。
    若这次是单独出的进度条图层（{progress}），把它放到再上面一条轨道，起点同样对齐。
    若剪映把某条图层识别成不透明黑底，改输出编码为 prores4444 再导一次。
-3) 字幕：剪映 → 文本 → 导入字幕 → 选 {srt}（已带 BOM，不会乱码）。
+3) {subs_step}
 4) 时间轴对齐：本次 offset = {offset:.2f}s（run_time = video_time − offset，
    offset = FIT 起点 − 视频拍摄起点）。
    图层已按该偏移渲染，只要图层与主视频起点对齐即可，不要再手动挪动。
@@ -62,10 +62,13 @@ def write_delivery_note(path: Path, stem: str, out: dict, offset: float) -> Path
         lines.append(f"校对预览片（短，非成品）：{out['preview']}")
     if out.get("video"):
         lines.append(f"成品视频：{out['video']}")
+    subs_step = (f"字幕：剪映 → 文本 → 导入字幕 → 选 {out['srt']}（已带 BOM，不会乱码）。"
+                 if out.get("srt") else
+                 "字幕：本次未识别到语音，未生成字幕文件（无空 SRT）。")
     lines += ["", JIANYING_TIPS.format(
         overlay=out.get("overlay", "（未生成）"),
         progress=out.get("progress", "（未生成）"),
-        srt=out.get("srt", "（未生成）"),
+        subs_step=subs_step,
         offset=offset)]
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
@@ -398,12 +401,17 @@ def run_pipeline(project: str | Path, video: str | Path, fit: str | Path | None,
             progress_cb=lambda m: (prog(cursor + w_subs * 0.5, m), log(f"[字幕] {m}")))
         if should_stop():
             raise RuntimeError("已被用户停止")
-        out["srt"] = srt
-        if ass is not None:
-            ass_path = ass
-            out["ass"] = ass
-        log(f"[字幕] {len(segs)} 条 ({time.time() - t1:.0f}s) → {srt.name}"
-            + ("（另存 ASS 供磨录）" if ass is not None else ""))
+        if srt is not None:
+            out["srt"] = srt
+            if ass is not None:
+                ass_path = ass
+                out["ass"] = ass
+            log(f"[字幕] {len(segs)} 条 ({time.time() - t1:.0f}s) → {srt.name}"
+                + ("（另存 ASS 供烧录）" if ass is not None else ""))
+        else:
+            out["subs_empty"] = True
+            log(f"[字幕] 未识别到语音（0 条，{time.time() - t1:.0f}s），"
+                "不生成字幕文件")
     cursor += w_subs
 
     # 3) 进度条（单图层模式已在数据图层帧里画过，这里只在「单独输出」

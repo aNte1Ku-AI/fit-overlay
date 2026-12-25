@@ -2534,7 +2534,8 @@ class MainWindow(QMainWindow):
         tip = QLabel("首次使用 large-v3 会自动下载模型（约 3GB，走国内镜像），"
                      "之后秒开。断句过长会自动按词级时间切分，避免长时间卡同一句。\n"
                      "字幕只输出文件：字幕/<编号>.srt（带 BOM），在剪映"
-                     "「文本 → 导入字幕」里导入；不生成字幕透明图层。")
+                     "「文本 → 导入字幕」里导入；不生成字幕透明图层。\n"
+                     "片段里没有可识别语音时不会生成空字幕文件。")
         tip.setObjectName("dim")
         tip.setWordWrap(True)
         lay.addWidget(tip)
@@ -4512,15 +4513,19 @@ class MainWindow(QMainWindow):
         if res.get("rows"):
             return self._show_batch_result(res)
         out = getattr(self._worker, "out", {}) or {}
-        lines = ["已生成，可直接拖进剪映专业版：", ""]
+        got_any = any(out.get(k) for k in ("overlay", "progress", "srt", "ass",
+                                           "preview", "video"))
+        if not got_any and not out.get("subs_empty"):
+            return
+        lines = ["已生成，可直接拖进剪映专业版：" if got_any else "本次没有生成文件：", ""]
         for key, title in (("overlay", "透明图层（数据 / 进度条）"),
                            ("progress", "进度条图层（图层/进度条/）"),
                            ("srt", "字幕 SRT"), ("ass", "字幕 ASS"),
                            ("preview", "校对预览片"), ("video", "成品视频")):
             if out.get(key):
                 lines.append(f"· {title}：{out[key].name}")
-        if not any(out.get(k) for k in ("overlay", "progress", "srt")):
-            return
+        if out.get("subs_empty"):
+            lines.append("· 字幕：未识别到语音，未生成字幕文件")
         if out.get("overlay") and out.get("progress"):
             lines += ["", "数据图层在「图层」目录、进度条图层在「图层/进度条」目录，"
                           "两条轨道各拖一条、起点对齐即可。"]
@@ -4530,10 +4535,10 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("生成完成")
         box.setText("\n".join(lines))
         box.setIcon(QMessageBox.Information)
-        b_layers = box.addButton("打开图层目录", QMessageBox.AcceptRole)
+        b_layers = box.addButton("打开图层目录", QMessageBox.AcceptRole) if got_any else None
         box.addButton("知道了", QMessageBox.RejectRole)
         box.exec()
-        if box.clickedButton() is b_layers:
+        if b_layers is not None and box.clickedButton() is b_layers:
             # 只出进度条时直接打开「图层/进度条」，省得在根目录里翻
             self.on_open_layers(
                 Path(out["progress"]).parent
@@ -4555,7 +4560,7 @@ class MainWindow(QMainWindow):
         elif gen.get("do_progress"):
             produced.append("图层/进度条/<编号>.mov（只出进度条，不与数据图层同名）")
         if gen.get("do_subs"):
-            produced.append("字幕/<编号>.srt")
+            produced.append("字幕/<编号>.srt（仅识别到语音的片段）")
         lines += ["", "产物：" + ("、".join(produced) if produced else "（无）")]
         if res.get("note"):
             lines.append(f"（{res['note'].name}）")

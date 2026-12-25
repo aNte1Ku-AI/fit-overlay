@@ -465,11 +465,12 @@ def transcribe(video: str | Path, out_prefix: str | Path, model: str = "large-v3
                merge_short: float = 0.8, use_vad: bool = True,
                bom: bool = True, denoise: bool = False,
                vad_threshold: float = 0.35,
-               need_ass: bool = False) -> tuple[Path, Path | None, list[Segment]]:
+               need_ass: bool = False) -> tuple[Path | None, Path | None, list[Segment]]:
     """转写视频语音 → (srt, ass 或 None, segments)。
 
     默认只写一个 SRT（剪映「文本→导入字幕」用它，带 BOM 不乱码），
     不再额外产 ASS。need_ass=True 才写 ASS，仅用于合成时烧录字幕。
+    若一段都没识别出来，返回 (None, None, [])，**不生成空字幕文件**。
 
     降噪默认关闭：实测对跑步机位风噪录音，afftdn 降噪反而降低识别率
     （avg_logprob 变差、文字更易糊），直接送原始 16k 单声道准确率最高。
@@ -636,11 +637,28 @@ def transcribe(video: str | Path, out_prefix: str | Path, model: str = "large-v3
                   duration=max(duration, audio_len))
     if progress_cb:
         extra = f"，过滤噪声幻觉 {n_drop} 条" if n_drop else ""
-        progress_cb(f"识别完成：{len(raw)} 条 → 整理为 {len(segs)} 条{extra}")
+        if segs:
+            progress_cb(f"识别完成：{len(raw)} 条 → 整理为 {len(segs)} 条{extra}")
+        else:
+            progress_cb(f"未识别到语音（0 条{extra}），不生成字幕文件")
+
+    # 一段字幕都没识别出来（纯脚步声/风噪/无人声）：不写任何空字幕文件。
+    # 同时删掉同名的旧 .srt/.ass，避免剪映误导入上次运行留下的过期字幕。
+    if not segs:
+        for ext in (".srt", ".ass"):
+            try:
+                out_prefix.with_suffix(ext).unlink(missing_ok=True)
+            except Exception:
+                pass
+        try:
+            wav.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return None, None, []
 
     srt = write_srt(segs, out_prefix.with_suffix(".srt"), shift=shift, bom=bom)
     ass = None
-    if need_ass:            # 只有要磨录进视频时才需要 ASS
+    if need_ass:            # 只有要烧录进视频时才需要 ASS
         ass = write_ass(segs, out_prefix.with_suffix(".ass"), shift=shift,
                         video_height=meta.height or 1080,
                         video_width=meta.width or 1920)

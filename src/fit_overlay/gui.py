@@ -683,7 +683,8 @@ class App:
                     progress_cb=lambda m: log(f"[字幕] {m}"))
                 self._check_stop()
                 ass_path = ass
-                log(f"[字幕] {len(segs)} 条 → {srt}")
+                log(f"[字幕] {len(segs)} 条 → {srt}" if srt is not None
+                    else "[字幕] 未识别到语音，未生成字幕文件")
                 prog(0.72)
 
             # 3) 进度条
