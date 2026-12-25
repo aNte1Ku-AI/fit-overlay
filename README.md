@@ -57,6 +57,36 @@ pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
 
 > 首次使用字幕功能时会自动下载 faster-whisper 模型到 `models/`（默认走 `hf-mirror.com` 镜像并禁用 Xet）。不需要字幕功能可以不下载。
 
+### 不会装？把下面这段话发给电脑上的 AI 助手
+
+适用于有本机执行权限的 AI 编程助手（WorkBuddy、Codex、Claude Code、Cursor、Trae 等）。复制整段发送，让它直接帮你装好并启动：
+
+```text
+请帮我在这台 Windows 电脑上安装并启动开源项目 fit-overlay，我是小白，请直接动手执行命令，不要只给我步骤。
+
+项目地址：https://github.com/aNte1Ku-AI/fit-overlay
+安装位置：优先 D:\fit-overlay（没有 D 盘则用 %USERPROFILE%\fit-overlay，路径尽量不含中文/空格）
+
+要求：
+1. 检查是否已有 git 和 Python 3.10+（依次试 git --version、py -3 --version、python --version）。没有 git 就用 https://github.com/aNte1Ku-AI/fit-overlay/archive/refs/heads/main.zip 下载解压代替克隆；没有 Python 就用 winget install -e --id Python.Python.3.12 安装（或告诉我怎么装，记得勾选 Add to PATH）。
+2. 把项目下载/克隆到安装位置；目录已存在时先问我，不要删我电脑上的其他文件。
+3. 在项目目录创建虚拟环境：python -m venv .venv
+4. 用虚拟环境安装依赖：
+   .venv\Scripts\python.exe -m pip install --upgrade pip
+   .venv\Scripts\python.exe -m pip install -e .
+   - 下载慢或超时就换国内镜像：-i https://pypi.tuna.tsinghua.edu.cn/simple
+   - 若因 CPU 太老（不支持 AVX2）装不上 onnxruntime/ctranslate2，改装：pip install fitparse gpxpy Pillow numpy imageio-ffmpeg tqdm PySide6（不用字幕功能也能正常叠加数据）
+   - 检测到 NVIDIA 显卡时，再执行：.venv\Scripts\python.exe -m pip install nvidia-cublas-cu12 nvidia-cudnn-cu12（字幕 GPU 加速用，可选）
+5. 验证安装：.venv\Scripts\python.exe -c "import fit_overlay, PySide6, numpy, PIL; print('OK')"
+6. 启动图形界面：.venv\Scripts\python.exe -m fit_overlay --project D:\fit-overlay gui
+   首次启动会弹出「选择素材默认位置」：请告诉我选哪里（建议 D:\跑步素材，它会自动创建 视频/数据/图层/字幕/素材 子目录）。
+7. 最后用中文总结：装到了哪里、以后怎么再次打开（可帮我在桌面建一个快捷方式指向 启动GUI.pyw）、哪些步骤成功了、有没有需要我手动确认的地方。
+
+注意：不要修改项目源码；需要管理员权限或要下载大文件（如 1.5–3 GB 字幕模型）之前先问我。
+```
+
+> 提示：不确定 AI 助手有没有权限操作电脑时，先问它「你能帮我执行本机命令吗？」——能执行再发；手机端豆包等纯聊天助手只能给步骤，无法真正代装。
+
 ## 启动
 
 图形界面（任选一种）：
