@@ -17,8 +17,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from .fit_reader import RunData
-from .layout_model import (CHART_LABELS, METRICS, PALETTE, REF_H,
-                           default_layout)
+from .layout_model import (PALETTE, REF_H, chart_label, default_layout,
+                           metric_info, resolve_unit, sport_profile)
 from .progressbar import draw_bar
 from .style import FontBook, glow_dot, gradient_area, hex_rgba, text
 from .weather import event_values
@@ -95,10 +95,12 @@ def _make_panel_layer(W: int, H: int, M: float, bg: tuple, border: tuple,
 
 # ------------------------------------------------------------------ 指标
 class Metrics:
-    """指标查询与格式化（含派生量：步幅、爬升、单圈）。"""
+    """指标查询与格式化（含派生量：步幅、爬升、单圈、功率、平均速度）。"""
 
     def __init__(self, run: RunData):
         self.run = run
+        self.sport = str(getattr(run, "sport", "running") or "running") \
+            if run is not None else "running"
 
     def raw(self, key: str, t: float):
         run = self.run
@@ -115,6 +117,10 @@ class Metrics:
             return run.lap_distance(t)
         if key == "avg_pace":
             return run.avg_speed
+        if key == "avg_speed":
+            return run.avg_speed * 3.6
+        if key == "avg_power":
+            return getattr(run, "avg_power", 0.0) or 0.0
         if key == "ascent":
             return run.ascent_at(t)
         s = run.sample_at(t)
@@ -126,7 +132,11 @@ class Metrics:
             return s.hr
         if key == "cadence":
             return s.cadence
+        if key == "power":
+            return s.power
         if key == "stride":
+            if self.sport == "cycling":     # 骑行没有步幅
+                return None
             sp, cad = s.speed, s.cadence
             if not cad or cad < 1 or not sp or sp < 0.3:
                 return None
@@ -135,24 +145,23 @@ class Metrics:
             return s.alt
         return None
 
-    @staticmethod
-    def sample_str(key: str, unit: str | None = None, dec: int = -1) -> str:
+    def sample_str(self, key: str, unit: str | None = None, dec: int = -1) -> str:
         """用于测量宽度的代表性字符串（保证不同帧宽度稳定、不抖动）。"""
-        m = METRICS.get(key, METRICS["distance"])
+        m = metric_info(key, self.sport)
         f = m["fmt"]
         if f == "time":
             return "00:00:00"
         if f == "pace":
             return "5'30\""
         if f == "dist":
-            u = unit or m["unit"]
+            u = resolve_unit(key, unit, self.sport)
             return "0000" if u == "m" else "00.00"
         d = m["dec"] if dec is None or dec < 0 else dec
         return f"{'0' * 3}.{'0' * d}" if d else "000"
 
     def fmt(self, key: str, t: float, unit: str | None = None, dec: int = -1) -> str:
         v = self.raw(key, t)
-        m = METRICS.get(key, METRICS["distance"])
+        m = metric_info(key, self.sport)
         if v is None:
             return "--"
         f = m["fmt"]
@@ -161,7 +170,7 @@ class Metrics:
         if f == "pace":
             return RunData.fmt_pace(v)
         if f == "dist":
-            u = unit or m["unit"]
+            u = resolve_unit(key, unit, self.sport)
             if u == "m":
                 return f"{v:.0f}"
             dd = m["dec"] if dec is None or dec < 0 else dec
@@ -378,6 +387,9 @@ class OverlayRenderer:
         self.duration = float(
             duration or (run.total_time if run is not None else 0.0) or 1.0)
         self.metrics = Metrics(run)
+        self.sport = self.metrics.sport
+        self.prof = sport_profile(self.sport)
+        self.lap_noun = str(self.prof.get("lap_noun") or "组")
         self.widgets = [w for w in (lay.get("widgets") or [])
                         if isinstance(w, dict) and w.get("enabled", True)]
         self.segments = lay.get("segments") or []
@@ -417,7 +429,8 @@ class OverlayRenderer:
             # 只渲染日期时间 / 事件这类只依赖视频时间的挂件。
             empty = np.array([], dtype=np.float64)
             self.T = empty
-            self.S = {k: empty for k in ("hr", "speed", "cadence", "alt", "dist")}
+            self.S = {k: empty for k in ("hr", "speed", "cadence", "alt",
+                                         "dist", "power")}
             return
         self.T = np.array([s.t for s in run.samples], dtype=np.float64)
         self.S = {
@@ -426,6 +439,7 @@ class OverlayRenderer:
             "cadence": np.array([s.cadence if s.cadence is not None else np.nan for s in run.samples]),
             "alt": np.array([s.alt if s.alt is not None else np.nan for s in run.samples]),
             "dist": np.array([s.dist if s.dist is not None else np.nan for s in run.samples]),
+            "power": np.array([s.power if s.power is not None else np.nan for s in run.samples]),
         }
 
     def series(self, field: str, t0: float, t1: float, n: int = 160):
@@ -457,8 +471,11 @@ class OverlayRenderer:
         return float(spec.get("scale", 1.0))
 
     @staticmethod
-    def _value_plan(o: dict) -> tuple[str, str | None, str]:
-        """数值卡的主/副指标：主显总量或本组，副行显示另一项。"""
+    def _value_plan(o: dict, noun: str = "组") -> tuple[str, str | None, str]:
+        """数值卡的主/副指标：主显总量或本组，副行显示另一项。
+
+        noun：圈/段/组的量词（跑步=组，徒步=段，骑行=圈）。
+        """
         key = o.get("metric", "distance")
         grp = VALUE_LAP_PAIR.get(key)
         primary = o.get("primary")
@@ -468,7 +485,7 @@ class OverlayRenderer:
             return key, None, ""
         total_k, lap_k = grp
         if primary == "total":
-            return total_k, lap_k, "本组"
+            return total_k, lap_k, f"本{noun}"
         return lap_k, total_k, "总"
 
     @staticmethod
@@ -498,14 +515,13 @@ class OverlayRenderer:
         sc = self._k(spec)
         t = spec.get("type")
         if t == "value":
-            main_k, sub_k, _pre = self._value_plan(o)
+            main_k, sub_k, _pre = self._value_plan(o, self.lap_noun)
             show_lap = self._value_show_lap(o, sub_k)
-            m = METRICS.get(main_k, METRICS["distance"])
+            m = metric_info(main_k, self.sport)
             lab = o.get("label") or m["label"]
-            unit = o.get("unit", None)
-            unit = m["unit"] if unit is None else unit
+            unit = resolve_unit(main_k, o.get("unit", None), self.sport)
             dec = int(o.get("dec", -1))
-            vs = Metrics.sample_str(main_k, unit, dec)
+            vs = self.metrics.sample_str(main_k, unit, dec)
             fl = self.fonts.font(17 * sc)
             fv = self.fonts.font(42 * sc, True)
             fu = self.fonts.font(17 * sc)
@@ -514,13 +530,13 @@ class OverlayRenderer:
             h = 104 * sc
             if show_lap:
                 fs = self.fonts.font(20 * sc)
-                ms = METRICS.get(sub_k, METRICS["distance"])
+                ms = metric_info(sub_k, self.sport)
                 su = self._value_sub_unit(o, sub_k, unit)
-                svs = Metrics.sample_str(sub_k, su, dec)
+                svs = self.metrics.sample_str(sub_k, su, dec)
                 if ms["fmt"] == "dist" and su:
                     svs = f"{svs} {su}"
-                # 副行示例：本组 400 m · 第 3 组
-                line = f"{_pre} {svs}" + (" · 第 3 组" if svs else "")
+                # 副行示例：本组 400 m · 第 3 组（量词随运动：圈 / 段 / 组）
+                line = f"{_pre} {svs}" + (f" · 第 3 {self.lap_noun}" if svs else "")
                 w_val = max(w_val, fs.getbbox(line)[2])
                 h += 27 * sc
             return (max(112 * sc, max(w_lab, w_val) + 32 * sc), h)
@@ -529,7 +545,7 @@ class OverlayRenderer:
             fs = self.fonts.font(20 * sc)
             fl = self.fonts.font(17 * sc)
             main = fv.getbbox("00:00:00")[2]
-            sec = fs.getbbox("总 00:00:00 · 第0组 00:00")[2] if (
+            sec = fs.getbbox(f"总 00:00:00 · 第0{self.lap_noun} 00:00")[2] if (
                 o.get("show", "both") != "elapsed" or o.get("show_lap", True)) else 0
             w = max(main, sec, fl.getbbox(o.get("label") or "用时")[2]) + 34 * sc
             h = 34 * sc + 52 * sc
@@ -706,15 +722,14 @@ class OverlayRenderer:
 
     # ------------------------------------------------------------ 数值卡
     def _draw_value(self, img, o, k, t):
-        key, sub, pre = self._value_plan(o)
-        m = METRICS.get(key, METRICS["distance"])
+        key, sub, pre = self._value_plan(o, self.lap_noun)
+        m = metric_info(key, self.sport)
         col = hex_rgba(o.get("color") or PALETTE.get(key, "#FFFFFF"))
         p = (CARD_MARGIN + 16) * k
         self._bg(img, k, o)
         d = ImageDraw.Draw(img)
         lab = o.get("label") or m["label"]
-        unit = o.get("unit", None)
-        unit = m["unit"] if unit is None else unit
+        unit = resolve_unit(key, o.get("unit", None), self.sport)
         dec = int(o.get("dec", -1))
 
         fl = self.fonts.font(17 * k)
@@ -737,15 +752,15 @@ class OverlayRenderer:
             text(d, (p + vw + 7 * k, y + 42 * k), unit, fu,
                  (col[0], col[1], col[2], 235), anchor="ls")
 
-        # 副行：本组距离 / 本组用时（像时间卡第二行的「本组 00:00 · 第 3 组」）
+        # 副行：本组距离 / 本组用时（量词随运动：本圈 / 本段 / 本组）
         if self._value_show_lap(o, sub):
             su = self._value_sub_unit(o, sub, unit)
-            ms = METRICS.get(sub, METRICS["distance"])
+            ms = metric_info(sub, self.sport)
             sv = self.metrics.fmt(sub, t, su, dec)
             u_txt = su if ms["fmt"] == "dist" else ms["unit"]
             parts = [f"{pre} {sv}" + (f" {u_txt}" if u_txt else "")]
             if len(self.run.laps) > 1:
-                parts.append(f"第 {self.run.lap_at(t).index + 1} 组")
+                parts.append(f"第 {self.run.lap_at(t).index + 1} {self.lap_noun}")
             fs = self.fonts.font(20 * k)
             text(d, (p, y + 71 * k), " · ".join(parts), fs,
                  (col[0], col[1], col[2], 210), anchor="ls")
@@ -785,10 +800,10 @@ class OverlayRenderer:
 
         parts = []
         if show in ("both", "secondary"):
-            pre = "总" if primary == "lap" else "本组"
+            pre = "总" if primary == "lap" else f"本{self.lap_noun}"
             parts.append(f"{pre} {RunData.fmt_time(sec_v)}")
         if o.get("show_lap", True) and len(run.laps) > 1:
-            parts.append(f"第 {lap.index + 1} 组")
+            parts.append(f"第 {lap.index + 1} {self.lap_noun}")
         if parts:
             fs = self.fonts.font(20 * k)
             text(d, (p, y + 20 * k), "  ·  ".join(parts), fs,
@@ -981,7 +996,7 @@ class OverlayRenderer:
         p = (CARD_MARGIN + 14) * k
         field = o.get("field", "alt")
         col = hex_rgba(o.get("color") or PALETTE.get(field, "#FFFFFF"))
-        title = o.get("title") or CHART_LABELS.get(field, field)
+        title = o.get("title") or chart_label(field, self.sport)
         window = float(o.get("window", 0) or 0)
 
         top = p
@@ -989,17 +1004,20 @@ class OverlayRenderer:
             ft = self.fonts.font(16 * k)
             text(d, (p, top), title, ft, hex_rgba(self.style["text_dim"]), anchor="la")
             if o.get("show_value", True):
-                cur = self.metrics.raw(field if field != "pace" else "pace", t)
-                if field == "speed":
-                    cur = (cur or 0) * 3.6
+                cur = self.metrics.raw(field, t)
                 if field == "pace":
                     vs = f"{RunData.fmt_pace(cur)}" if cur else "--"
+                elif field == "speed":
+                    vs = f"{(cur or 0):.1f} km/h"
                 elif field == "alt":
                     vs = f"{(cur or 0):.0f} m"
                 elif field == "hr":
                     vs = f"{(cur or 0):.0f} bpm"
                 elif field == "cadence":
-                    vs = f"{(cur or 0):.0f} spm"
+                    u = metric_info("cadence", self.sport)["unit"]
+                    vs = f"{(cur or 0):.0f} {u}"
+                elif field == "power":
+                    vs = f"{(cur or 0):.0f} W"
                 else:
                     vs = f"{(cur or 0):.1f}"
                 fv = self.fonts.font(20 * k, True)

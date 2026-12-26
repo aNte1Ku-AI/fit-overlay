@@ -43,11 +43,14 @@ from .aligner import align
 from .encoders import ENCODER_CHOICES
 from .ffutil import FFmpeg, VIDEO_EXTS as _VIDEO_EXTS, VIDEO_FILTER
 from .fit_reader import RunData, read_run
-from .layout_model import (CHART_FIELDS, CHART_LABELS, METRICS, PALETTE,
-                           WIDGET_LABELS, WIDGET_TYPES, _wid,
-                           ensure_path_dirs, fmt_time, load_layout, new_widget,
-                           path_setup_required, resolve_paths, save_layout,
-                           set_paths_root)
+from .layout_model import (CHART_FIELDS, METRICS, PALETTE,
+                           SPORT_ORDER, WIDGET_LABELS, WIDGET_TYPES, _wid,
+                           chart_label, ensure_path_dirs, fmt_time,
+                           is_default_widgets, load_layout, metric_info,
+                           metric_keys, new_widget, path_setup_required,
+                           preset_widgets, resolve_paths, resolve_unit,
+                           save_layout, set_paths_root, sport_label,
+                           sport_profile)
 from .overlay_renderer import OverlayRenderer
 from .pipeline import estimate_frame_bytes, run_batch, run_pipeline
 from .progressbar import ProgressBarRenderer
@@ -455,7 +458,8 @@ def preview_items(run, layout: dict, canvas: tuple, offset: float,
     return items
 
 
-def laps_to_segments(laps, offset: float, duration: float = 0.0) -> list[dict]:
+def laps_to_segments(laps, offset: float, duration: float = 0.0,
+                     noun: str = "组") -> list[dict]:
     """FIT 的 laps → 进度条 segments（视频时间轴上的起止秒）。
 
     视频轴与跑步轴的关系是 run_time = video_time - offset，
@@ -471,7 +475,7 @@ def laps_to_segments(laps, offset: float, duration: float = 0.0) -> list[dict]:
         if b - a < 0.2:
             continue
         segs.append({"start": round(a, 1), "end": round(b, 1),
-                     "name": f"第{lp.index + 1}组"})
+                     "name": f"第{lp.index + 1}{noun}"})
     return segs
 
 
@@ -1543,6 +1547,8 @@ class MainWindow(QMainWindow):
         self._pr = None
         self._base_cache: dict = {}
         self._sel_widget: str | None = None
+        self._last_sport: str | None = None
+        self._sport_auto_done = False
         self._worker = None
         self._thread = None
         # 批量任务表：[{video, fit, offset, status}]
@@ -1579,7 +1585,7 @@ class MainWindow(QMainWindow):
         self._event_timer.setInterval(300)
         self._event_timer.timeout.connect(self._ensure_event)
 
-        self.setWindowTitle(f"fit-overlay  跑步视频数据叠加  v{__version__}")
+        self.setWindowTitle(f"fit-overlay  运动视频数据叠加  v{__version__}")
         self.setAcceptDrops(True)
         self._set_icon()
 
@@ -1958,7 +1964,7 @@ class MainWindow(QMainWindow):
         ttl = QLabel("fit-overlay")
         ttl.setObjectName("brand")
         ttl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        sub = QLabel("跑步视频 · 数据叠加 · 字幕 · 进度条")
+        sub = QLabel("运动视频 · 数据叠加 · 字幕 · 进度条")
         sub.setObjectName("sub")
         sub.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         header.addWidget(ttl)
@@ -2339,6 +2345,22 @@ class MainWindow(QMainWindow):
         row.addWidget(bdel)
         lay.addLayout(row)
 
+        # 运动模板：跑步 / 徒步 / 骑行 三套默认挂件（按当前数据自动预选）
+        trow = QHBoxLayout()
+        trow.addWidget(QLabel("运动模板"))
+        self.tpl_sport = QComboBox()
+        for sid in SPORT_ORDER:
+            self.tpl_sport.addItem(sport_label(sid), sid)
+        self.tpl_sport.setToolTip("按数据文件自动识别运动类型（FIT 的 sport 字段 / "
+                                  "GPX 的 type；无标注时按速度推断）")
+        btn_tpl = QPushButton("套用")
+        btn_tpl.setToolTip("用该运动的默认挂件替换当前挂件列表（速度/踏频/功率/"
+                           "爬升等指标自动配好；外观、输出、路径不变）")
+        btn_tpl.clicked.connect(lambda: self._apply_sport_template())
+        trow.addWidget(self.tpl_sport, 1)
+        trow.addWidget(btn_tpl)
+        lay.addLayout(trow)
+
         self.wlist = QListWidget()
         # 默认高度能看到全部 6 个默认挂件，不出现半行被切
         self.wlist.setMinimumHeight(220)
@@ -2405,9 +2427,10 @@ class MainWindow(QMainWindow):
         self.pb_mode.currentIndexChanged.connect(self._on_pb_style)
         self.pb_label = QComboBox()
         self.pb_label.addItems(["distance 距离", "time 时间", "percent 百分比",
-                                "pace 配速", "none 无"])
+                                "pace 配速", "speed 速度", "none 无"])
         self.pb_label.setCurrentIndex({"distance": 0, "time": 1, "percent": 2,
-                                       "pace": 3, "none": 4}.get(p.get("label", "distance"), 0))
+                                       "pace": 3, "speed": 4, "none": 5}.get(
+                                           p.get("label", "distance"), 0))
         self.pb_label.currentIndexChanged.connect(self._on_pb_style)
         self.pb_h = QSpinBox()
         self.pb_h.setRange(3, 40)
@@ -3090,11 +3113,20 @@ class MainWindow(QMainWindow):
             return
         if run is not None and t["fit"]:
             self._fit_path = t["fit"]
+            prof = sport_profile(run.sport)
+            n_laps = len(run.laps) if run.laps else 1
+            if run.sport == "cycling":
+                main_metric = f"均速 {run.avg_speed_kmh:.1f} km/h"
+            else:
+                main_metric = f"均配 {RunData.fmt_pace(run.avg_speed)}"
+            power_txt = (f" · 均功率 {run.avg_power:.0f} W"
+                         if getattr(run, "has_power", False) else "")
             self.fit_summary.setText(
-                f"{t['video'].name} ← {t['fit'].name}："
+                f"{t['video'].name} ← {t['fit'].name}：{prof['label']} · "
                 f"{run.total_distance / 1000:.2f} km · "
                 f"{RunData.fmt_time(run.total_time)} · "
-                f"{len(run.laps) if run.laps else 1} 组")
+                f"{n_laps} {prof['lap_noun']} · {main_metric}{power_txt}")
+            self._on_sport_context(run)
         else:
             self.fit_summary.setText(f"{t['video'].name} ← 无数据（全透明图层）")
         if run is not None and meta is not None:
@@ -3107,6 +3139,30 @@ class MainWindow(QMainWindow):
                 self.on_align()
         self._ensure_event()
         self._schedule_preview()
+
+    def _on_sport_context(self, run: RunData):
+        """数据运动类型变化：同步模板下拉、刷新挂件标签；默认布局可自动套模板。"""
+        sport = str(getattr(run, "sport", "running") or "running")
+        if hasattr(self, "tpl_sport"):
+            j = self.tpl_sport.findData(sport)
+            if j >= 0:
+                self.tpl_sport.blockSignals(True)
+                self.tpl_sport.setCurrentIndex(j)
+                self.tpl_sport.blockSignals(False)
+        if getattr(self, "_last_sport", None) == sport:
+            return
+        self._last_sport = sport
+        auto = (not getattr(self, "_sport_auto_done", False)
+                and sport != "running"
+                and is_default_widgets(self.layout, "running"))
+        self._sport_auto_done = True
+        if auto:
+            self._apply_sport_template(sport,
+                                       has_power=bool(getattr(run, "has_power", False)))
+            self.status(f"检测到{sport_label(sport)}数据，已套用默认挂件模板")
+        else:
+            self._refresh_widget_list()
+            self._build_widget_options(self._sel_widget)
 
     def _resolve(self, sub, name) -> Path:
         p = Path(name)
@@ -3362,10 +3418,13 @@ class MainWindow(QMainWindow):
     def _widget_title(self, spec) -> str:
         t = spec.get("type")
         o = spec.get("opts") or {}
+        sport = self.run.sport if self.run is not None else "running"
         if t == "value":
-            return METRICS.get(o.get("metric", "distance"), {}).get("label", "数值")
+            k = o.get("metric", "distance")
+            return metric_info(k, sport).get("label", "数值")
         if t == "chart":
-            return f"{o.get('title') or CHART_LABELS.get(o.get('field', 'alt'), '曲线')}图"
+            f = o.get("field", "alt")
+            return f"{o.get('title') or chart_label(f, sport)}图"
         if t == "elevation":
             axis = "按距离" if o.get("x_axis", "distance") == "distance" else "按时间"
             return f"{axis} · {o.get('width', 700)}×{o.get('height', 150)}"
@@ -3460,6 +3519,34 @@ class MainWindow(QMainWindow):
         self._refresh_widget_list()
         self._schedule_preview()
 
+    def _apply_sport_template(self, sport: str | None = None, save: bool = True,
+                              has_power: bool | None = None):
+        """套用跑步/徒步/骑行默认挂件（保留外观/输出/路径/字幕/进度条设置）。"""
+        if not sport:
+            sport = self.tpl_sport.currentData() if hasattr(self, "tpl_sport") \
+                else "running"
+        sport = str(sport or "running")
+        if has_power is None:
+            has_power = bool(getattr(self.run, "has_power", False)) \
+                if self.run is not None else False
+        self.layout["widgets"] = preset_widgets(sport, has_power=has_power)
+        self._sel_widget = None
+        self._ovr = self._pr = None
+        self._snap = None
+        self._snap_sig = ""
+        self._refresh_widget_list()
+        self._build_widget_options(None)
+        try:
+            self.canvas.set_selected(None)
+        except Exception:
+            pass
+        self._schedule_preview()
+        if save:
+            self._save_layout()
+        self.log(f"[模板] 已套用「{sport_label(sport)}」数据挂件模板"
+                 f"（{len(self.layout['widgets'])} 个挂件"
+                 f"{'，含功率' if has_power else ''}）")
+
     # ------------------------------------------------------------ 挂件选项
     def _build_widget_options(self, wid):
         # 清空
@@ -3538,17 +3625,32 @@ class MainWindow(QMainWindow):
         if t == "value":
             g = QGroupBox("数据项")
             f = _form_layout(g)
+            sport = self.run.sport if self.run is not None else "running"
             met = QComboBox()
-            for k, m in METRICS.items():
-                met.addItem(m["label"], k)
-            met.setCurrentIndex(max(0, met.findData(o.get("metric", "distance"))))
+            for k in metric_keys(sport):
+                met.addItem(metric_info(k, sport)["label"], k)
+            cur_k = o.get("metric", "distance")
+            idx_k = met.findData(cur_k)
+            if idx_k < 0:                     # 旧布局里有当前运动不推荐的指标
+                met.addItem(metric_info(cur_k, sport)["label"], cur_k)
+                idx_k = met.count() - 1
+            met.setCurrentIndex(max(0, idx_k))
             met.currentIndexChanged.connect(
                 lambda _: self._opt_set(o, "metric", met.currentData()))
             f.addRow("指标", met)
             uni = QComboBox()
             uni.setEditable(True)
-            uni.addItems(["（默认）", "km", "m", "km/h", "m/s", "bpm", "spm"])
-            uni.setCurrentText(o.get("unit") or "（默认）")
+            uni.addItems(["（默认）", "km", "m", "km/h", "m/s", "bpm", "spm",
+                          "rpm", "W", "/km"])
+            raw_u = o.get("unit")
+            if raw_u in (None, ""):
+                show_u = "（默认）"
+            elif raw_u == (METRICS.get(cur_k) or {}).get("unit") \
+                    and resolve_unit(cur_k, raw_u, sport) != raw_u:
+                show_u = resolve_unit(cur_k, raw_u, sport)   # 换运动后的默认单位
+            else:
+                show_u = raw_u
+            uni.setCurrentText(show_u)
             uni.currentTextChanged.connect(
                 lambda v: self._opt_set(o, "unit", None if v in ("（默认）", "") else v))
             f.addRow("单位", uni)
@@ -3625,8 +3727,9 @@ class MainWindow(QMainWindow):
             g = QGroupBox("曲线图")
             f = _form_layout(g)
             fld = QComboBox()
+            sport = self.run.sport if self.run is not None else "running"
             for k in CHART_FIELDS:
-                fld.addItem(CHART_LABELS[k], k)
+                fld.addItem(chart_label(k, sport), k)
             fld.setCurrentIndex(max(0, fld.findData(o.get("field", "alt"))))
             fld.currentIndexChanged.connect(
                 lambda _: (self._opt_set(o, "field", fld.currentData()),
@@ -3889,7 +3992,8 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "当前 FIT 没有圈/组信息")
             return
         dur = self.meta.duration if self.meta else 0.0
-        segs = laps_to_segments(self.run.laps, self._offset(), dur)
+        segs = laps_to_segments(self.run.laps, self._offset(), dur,
+                                noun=sport_profile(self.run.sport)["lap_noun"])
         self.layout["segments"] = segs
         self._reload_seg_table()
         self._schedule_preview()
@@ -3935,7 +4039,8 @@ class MainWindow(QMainWindow):
         p = self.layout["progress"]
         p["style"] = ("solid", "segmented", "minimal")[self.pb_style.currentIndex()]
         p["mode"] = ("distance", "time", "percent")[self.pb_mode.currentIndex()]
-        p["label"] = ("distance", "time", "percent", "pace", "none")[self.pb_label.currentIndex()]
+        p["label"] = ("distance", "time", "percent", "pace", "speed",
+                      "none")[self.pb_label.currentIndex()]
         p["height"] = int(self.pb_h.value())
         p["width"] = int(self.pb_w.value())
         p["segment_names"] = self.pb_names.isChecked()

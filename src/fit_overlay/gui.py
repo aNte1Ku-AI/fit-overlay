@@ -18,6 +18,7 @@ from .aligner import align
 from .composite import composite, pick_encoder
 from .ffutil import FFmpeg, VIDEO_EXTS as _VIDEO_EXTS
 from .fit_reader import RunData, read_run
+from .layout_model import sport_label
 from .overlay_renderer import OverlayRenderer
 from .progressbar import ProgressBarRenderer
 from .subtitles import transcribe
@@ -450,10 +451,12 @@ class App:
             self.log(f"[错误] {e}")
 
     def _update_fit_summary(self, run: RunData):
+        sport = getattr(run, "sport", "running")
+        metric = (f"均速 {run.avg_speed_kmh:.1f}km/h" if sport == "cycling"
+                  else f"均配 {RunData.fmt_pace(run.avg_speed)}")
         self.fit_summary.set(
-            f"{run.total_distance / 1000:.2f}km · "
-            f"{RunData.fmt_time(run.total_time)} · "
-            f"均配 {RunData.fmt_pace(run.avg_speed)} · "
+            f"{sport_label(sport)} · {run.total_distance / 1000:.2f}km · "
+            f"{RunData.fmt_time(run.total_time)} · {metric} · "
             f"均心率 {run.avg_hr:.0f}bpm · {len(run.samples)} 点")
 
     def on_align(self):

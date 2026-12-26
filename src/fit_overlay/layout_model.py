@@ -37,6 +37,9 @@ PALETTE = {
     "elapsed": "#FFFFFF",
     "lap_time": "#FFFFFF",
     "map": "#FF7A45",
+    "power": "#FFD666",
+    "avg_power": "#FFD666",
+    "avg_speed": "#FFC53D",
 }
 
 # ------------------------------------------------------------------ 指标表
@@ -49,16 +52,123 @@ METRICS = {
     "pace":         {"label": "配速",     "unit": "/km",  "fmt": "pace", "dec": 0},
     "avg_pace":     {"label": "平均配速", "unit": "/km",  "fmt": "pace", "dec": 0},
     "speed":        {"label": "速度",     "unit": "km/h", "fmt": "num",  "dec": 1},
+    "avg_speed":    {"label": "平均速度", "unit": "km/h", "fmt": "num",  "dec": 1},
     "hr":           {"label": "心率",     "unit": "bpm",  "fmt": "num",  "dec": 0},
     "cadence":      {"label": "步频",     "unit": "spm",  "fmt": "num",  "dec": 0},
     "stride":       {"label": "步幅",     "unit": "m",    "fmt": "num",  "dec": 2},
+    "power":        {"label": "功率",     "unit": "W",    "fmt": "num",  "dec": 0},
+    "avg_power":    {"label": "平均功率", "unit": "W",    "fmt": "num",  "dec": 0},
     "alt":          {"label": "海拔",     "unit": "m",    "fmt": "num",  "dec": 0},
     "ascent":       {"label": "爬升",     "unit": "m",    "fmt": "num",  "dec": 0},
     "lap_index":    {"label": "组数",     "unit": "",     "fmt": "num",  "dec": 0},
 }
 
-CHART_FIELDS = ["alt", "hr", "pace", "speed", "cadence"]
-CHART_LABELS = {"alt": "海拔", "hr": "心率", "pace": "配速", "speed": "速度", "cadence": "步频"}
+CHART_FIELDS = ["alt", "hr", "pace", "speed", "cadence", "power"]
+CHART_LABELS = {"alt": "海拔", "hr": "心率", "pace": "配速", "speed": "速度",
+                "cadence": "步频", "power": "功率"}
+
+# ------------------------------------------------------------------ 运动档案
+# 每种运动：显示名、圈/段/组的量词、可选指标顺序、标签/单位改写、默认挂件行。
+# 跑步保持原有「组」用词不变；徒步用「段」（自动计圈/公里分段）；骑行用「圈」。
+SPORT_PROFILES = {
+    "running": {
+        "label": "跑步",
+        "lap_noun": "组",
+        "metrics": ["elapsed", "lap_time", "distance", "lap_distance",
+                    "pace", "avg_pace", "speed", "avg_speed", "hr",
+                    "cadence", "stride", "power", "avg_power", "alt",
+                    "ascent", "lap_index"],
+        "overrides": {},
+        "default_row": ["distance", "pace", "hr", "cadence", "stride", "alt"],
+    },
+    "hiking": {
+        "label": "徒步",
+        "lap_noun": "段",
+        "metrics": ["elapsed", "lap_time", "distance", "lap_distance",
+                    "pace", "avg_pace", "speed", "avg_speed", "hr",
+                    "cadence", "stride", "ascent", "power", "avg_power",
+                    "alt", "lap_index"],
+        "overrides": {
+            "lap_time": ("本段用时", ""),
+            "lap_distance": ("本段距离", "km"),
+            "lap_index": ("段数", ""),
+            "ascent": ("累计爬升", "m"),
+        },
+        "default_row": ["distance", "pace", "hr", "cadence", "ascent", "alt"],
+    },
+    "cycling": {
+        "label": "骑行",
+        "lap_noun": "圈",
+        "metrics": ["elapsed", "lap_time", "distance", "lap_distance",
+                    "speed", "avg_speed", "hr", "cadence", "power",
+                    "avg_power", "alt", "ascent", "lap_index", "pace",
+                    "avg_pace"],
+        "overrides": {
+            "cadence": ("踏频", "rpm"),
+            "lap_time": ("本圈用时", ""),
+            "lap_distance": ("本圈距离", "km"),
+            "lap_index": ("圈数", ""),
+            "ascent": ("累计爬升", "m"),
+        },
+        # 骑行默认看速度而不是配速、没有步幅；有功率计时展示功率
+        "default_row": ["distance", "speed", "hr", "cadence", "power", "alt"],
+        "default_row_no_power": ["distance", "speed", "hr", "cadence",
+                                 "ascent", "alt"],
+    },
+}
+SPORT_ORDER = ("running", "hiking", "cycling")
+
+
+def sport_profile(sport: str | None) -> dict:
+    return SPORT_PROFILES.get(str(sport or "running"), SPORT_PROFILES["running"])
+
+
+def sport_label(sport: str | None) -> str:
+    return sport_profile(sport)["label"]
+
+
+def metric_info(key: str, sport: str | None = None) -> dict:
+    """按运动类型返回指标标签/单位（副本，不改 METRICS 基线）。"""
+    prof = sport_profile(sport)
+    m = dict(METRICS.get(key, METRICS["distance"]))
+    ov = prof.get("overrides") or {}
+    if key in ov:
+        lab, unit = ov[key]
+        if lab:
+            m["label"] = lab
+        if unit is not None:
+            m["unit"] = unit
+    return m
+
+
+def metric_keys(sport: str | None = None) -> list[str]:
+    """该运动下可选的指标顺序（骑行会自动排除步幅）。"""
+    prof = sport_profile(sport)
+    keys = list(prof.get("metrics") or [])
+    if not keys:
+        keys = list(METRICS.keys())
+    return [k for k in keys if k in METRICS]
+
+
+def resolve_unit(key: str, unit: str | None, sport: str | None = None) -> str:
+    """界面/渲染统一解析单位。
+
+    显式自定义的单位保留；若存的是跑步默认单位（例如旧挂件里的 cadence=spm），
+    切到骑行后自动按当前运动默认单位（rpm）显示，避免「踏频 spm」。
+    """
+    m = metric_info(key, sport)
+    base = METRICS.get(key) or METRICS["distance"]
+    if unit in (None, ""):
+        return m["unit"]
+    if unit == base["unit"] and m["unit"] != unit:
+        return m["unit"]
+    return unit
+
+
+def chart_label(field: str, sport: str | None = None) -> str:
+    if field == "cadence":
+        return metric_info("cadence", sport)["label"]
+    return CHART_LABELS.get(field, field)
 
 WIDGET_TYPES = ["time", "value", "chart", "elevation", "map", "progress",
                 "segment", "datetime", "event"]
@@ -170,20 +280,27 @@ def new_widget(wtype: str, x: float = 0.03, y: float = 0.03, **opts) -> dict:
     return base
 
 
-def _default_widgets() -> list:
-    """出厂默认排布（1080p 参考坐标 → 归一化）。"""
+def _default_widgets(sport: str = "running", has_power: bool = False) -> list:
+    """出厂默认排布（1080p 参考坐标 → 归一化）。
+
+    跑步 / 徒步 / 骑行各有一套指标行：骑行默认看速度、踏频、功率（有功率
+    数据时），徒步把步幅换成累计爬升；地图 / 时间 / 海拔剖面位置一致。
+    """
     W, H = REF_W, REF_H
+    prof = sport_profile(sport)
     ws = []
     m = new_widget("map", x=1450 / W, y=54 / H, size=420)
     ws.append(m)
     ws.append(new_widget("time", x=60 / W, y=648 / H, show="both", show_lap=True))
-    row = ["distance", "pace", "hr", "cadence", "stride", "alt"]
+    if sport == "cycling" and not has_power:
+        row = list(prof.get("default_row_no_power") or [])
+    else:
+        row = list(prof.get("default_row") or [])
     for i, metric in enumerate(row):
+        m = metric_info(metric, sport)
         ws.append(new_widget("value", x=(60 + i * 178) / W, y=792 / H,
-                             metric=metric,
-                             unit=("km" if metric.endswith("distance") else
-                                   METRICS[metric]["unit"]),
-                             color=PALETTE[metric]))
+                             metric=metric, unit=m["unit"],
+                             color=PALETTE.get(metric, "#FFFFFF")))
     # 出厂默认用专门的海拔剖面（比通用 chart 多了已跑高亮 / 爬升 / 极值）
     ws.append(new_widget("elevation", x=60 / W, y=902 / H,
                          width=1150, height=104))
@@ -191,12 +308,41 @@ def _default_widgets() -> list:
     return ws
 
 
-def default_layout() -> dict:
+def preset_widgets(sport: str = "running", has_power: bool = False) -> list:
+    """某运动的默认挂件列表（供「套用运动模板」）。"""
+    return _default_widgets(sport, has_power=has_power)
+
+
+def _widget_sig(ws: list) -> list:
+    """挂件内容签名（忽略随机 id / enabled / alpha），判断是否仍为出厂排布。"""
+    out = []
+    for w in ws or []:
+        if not isinstance(w, dict):
+            continue
+        out.append((
+            w.get("type"),
+            round(float(w.get("x", 0)), 4),
+            round(float(w.get("y", 0)), 4),
+            round(float(w.get("scale", 1.0)), 3),
+            tuple(sorted((k, json.dumps(v, sort_keys=True, ensure_ascii=False))
+                         for k, v in (w.get("opts") or {}).items())),
+        ))
+    return out
+
+
+def is_default_widgets(layout: dict, sport: str = "running",
+                       has_power: bool = False) -> bool:
+    """当前挂件是否与某运动的出厂排布一致（用户没改过挂件时才自动套模板）。"""
+    ws = (layout or {}).get("widgets") if isinstance(layout, dict) else None
+    return _widget_sig(ws) == _widget_sig(_default_widgets(sport, has_power))
+
+
+def default_layout(sport: str = "running", has_power: bool = False) -> dict:
     return {
         "version": 2,
         "fps": 1,
         "style": copy.deepcopy(DEFAULT_STYLE),
-        "widgets": _default_widgets(),
+        "widgets": _default_widgets(sport, has_power=has_power),
         "progress": {
             "enabled": True,
             "x": 40 / REF_W, "y": 1042 / REF_H,

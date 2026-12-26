@@ -1,9 +1,9 @@
 """fit-overlay CLI。
 
 子命令：
-  fit        解析 FIT/GPX 并打印摘要
-  align      计算视频↔FIT 时间轴偏移（可生成校验帧）
-  overlay    渲染跑步数据透明图层（PNG 序列 → alpha 视频）
+  fit        解析 FIT/GPX（跑步 / 徒步 / 骑行）并打印摘要
+  align      计算视频↔数据时间轴偏移（可生成校验帧）
+  overlay    渲染运动数据透明图层（PNG 序列 → alpha 视频）
   subs       语音识别生成字幕（默认只出一个 SRT）
   progress   生成自定义视频进度条图层
   composite  视频 + 图层合成
@@ -22,6 +22,7 @@ from .aligner import align, verify_preview
 from .composite import composite, pick_encoder
 from .ffutil import FFmpeg, VIDEO_EXTS
 from .fit_reader import RunData, read_run
+from .layout_model import sport_profile
 from .overlay_renderer import OverlayRenderer
 from .progressbar import ProgressBarRenderer
 from .subtitles import transcribe
@@ -113,13 +114,24 @@ def cmd_shortcut(args, project, layout, ff):
 
 def cmd_fit(args, project, layout, ff):
     run = read_run(_resolve(project, "data", args.file))
+    prof = sport_profile(run.sport)
     print(f"\n===== {run.source} =====")
+    print(f"运动类型   : {prof['label']}（{run.sport}"
+          f"{'/' + run.sub_sport if run.sub_sport else ''}，"
+          f"{'文件标注' if run.sport_source == 'meta' else '按速度推断'}）")
     print(f"起点时间   : {run.start_time}")
     print(f"总时长     : {RunData.fmt_time(run.total_time)}")
     print(f"总距离     : {run.total_distance / 1000:.2f} km")
-    print(f"平均配速   : {RunData.fmt_pace(run.avg_speed)} /km")
+    if run.sport == "cycling":
+        print(f"平均速度   : {run.avg_speed_kmh:.1f} km/h")
+    else:
+        print(f"平均配速   : {RunData.fmt_pace(run.avg_speed)} /km")
     print(f"平均心率   : {run.avg_hr:.0f} bpm   最高 {run.max_hr:.0f} bpm")
+    print(f"累计爬升   : {run.ascent_at(run.total_time):.0f} m")
+    if run.has_power:
+        print(f"平均功率   : {run.avg_power:.0f} W   最高 {run.max_power:.0f} W")
     print(f"记录数     : {len(run.samples)}")
+    print(f"分段({prof['lap_noun']})  : {len(run.laps) if run.laps else 1}")
     if run.bounds:
         print(f"GPS 范围   : lat {run.bounds[0]:.5f}~{run.bounds[1]:.5f}  "
               f"lon {run.bounds[2]:.5f}~{run.bounds[3]:.5f}")
@@ -403,7 +415,7 @@ def _prog(desc: str):
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="fit-overlay",
-        description="跑步视频数据叠加：FIT 透明图层 / 时间轴对齐 / Whisper 字幕 / 自定义进度条")
+        description="运动视频数据叠加（跑步 / 徒步 / 骑行）：FIT/GPX 透明图层 / 时间轴对齐 / Whisper 字幕 / 自定义进度条")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--layout", help="layout.json 路径（默认 <项目>/layout.json）")
     p.add_argument("--project", default=".", help="项目根目录（默认当前目录）")
@@ -430,7 +442,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="在视频该秒数处生成叠图校验帧")
     sp.set_defaults(func=cmd_align)
 
-    sp = sub.add_parser("overlay", help="渲染跑步数据透明图层")
+    sp = sub.add_parser("overlay", help="渲染运动数据透明图层（跑步/徒步/骑行）")
     sp.add_argument("video")
     sp.add_argument("fit")
     sp.add_argument("--offset", type=float, default=None)

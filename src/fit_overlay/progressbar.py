@@ -84,6 +84,8 @@ def label_text(kind: str, t: float, duration: float, prog: float, run=None,
         return f"{fmt_time(t)} / {fmt_time(duration)}"
     if kind == "pace" and run is not None:
         return f"配速 {RunData.fmt_pace(run.speed_at(t - offset))} /km"
+    if kind == "speed" and run is not None:
+        return f"速度 {run.speed_at(t - offset) * 3.6:.1f} km/h"
     if kind == "distance":
         if run is not None and getattr(run, "total_distance", 0):
             d = run.dist_at(t - offset)
