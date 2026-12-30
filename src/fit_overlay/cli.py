@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -397,6 +399,81 @@ def cmd_all(args, project, layout, ff):
 
 
 # ------------------------------------------------------------------ 工具
+def cmd_garmin(args, project, layout, ff):
+    """佳明账号：绑定 / 查看状态 / 解绑 / 按视频时间下载 FIT 到数据目录。"""
+    from . import garmin_sync
+    act = args.action
+    if act == "status":
+        ok, msg = garmin_sync.available()
+        print("佳明依赖 : " + ("已安装" if ok else "未安装（" + msg.splitlines()[0] + "）"))
+        acc = garmin_sync.load_account(project)
+        if acc.get("bound"):
+            print(f"绑定状态 : 已绑定 {acc.get('display_name') or acc['email']}"
+                  f"（{acc.get('email', '')}，{'中国区' if acc.get('is_cn') else '国际区'}）")
+        else:
+            print("绑定状态 : 未绑定（在图形界面的「佳明账号…」里绑定）")
+        print("自动下载 : " + ("开" if acc.get("auto_download", True) else "关"))
+        cache = garmin_sync.cache_dir(project)
+        n = len(list(cache.iterdir())) if cache.is_dir() else 0
+        print(f"下载缓存 : {cache}（{n} 个文件，图形界面生成完成/启动时会自动清理）")
+        return 0
+    if act == "logout":
+        garmin_sync.logout(project)
+        removed = garmin_sync.clear_cache(project)
+        print(f"[佳明] 已解绑并删除下载缓存 {len(removed)} 个文件")
+        return 0
+    if act == "login":
+        email = args.email or input("佳明账号邮箱：").strip()
+        pwd = getpass.getpass("佳明账号密码（不回显、不保存）：")
+        res = garmin_sync.start_login(project, email, pwd, is_cn=bool(args.cn))
+        if res.get("status") == "mfa":
+            code = input("两步验证码：").strip()
+            res = garmin_sync.finish_login(project, res.get("state"), code,
+                                           email=email, is_cn=bool(args.cn))
+        acc = res.get("account") or {}
+        print(f"[佳明] 绑定成功：{acc.get('display_name') or acc.get('email')}"
+              f"（{acc.get('email', '')}）")
+        return 0
+    if act == "fetch":
+        vids = [Path(v) if Path(v).is_absolute() else _resolve(project, "video", v)
+                for v in (args.videos or [])]
+        if not vids:
+            d = _PATHS["video"] if _PATHS else project / "视频"
+            vids = sorted(p for p in d.iterdir()
+                          if p.suffix.lower() in {e.lower() for e in VIDEO_EXTS}) \
+                if d.is_dir() else []
+        if not vids:
+            print("[错误] 没有视频：请在命令后给视频文件，或把视频放进视频目录")
+            return 1
+        spans = []
+        for v in vids:
+            try:
+                m = ff.probe(v)
+            except Exception as e:  # noqa: BLE001
+                print(f"[佳明] 视频探测失败 {v.name}：{e}")
+                continue
+            if m.creation_time is None:
+                print(f"[佳明] {v.name} 没有可用拍摄时间，跳过")
+                continue
+            spans.append({"video": str(v),
+                          "start": m.creation_time.timestamp(),
+                          "duration": float(m.duration or 0)})
+        recs = garmin_sync.fetch_fits(project, spans, log=print)
+        dest = _PATHS["data"] if _PATHS else project / "数据"
+        dest.mkdir(parents=True, exist_ok=True)
+        moved = 0
+        for r in recs:
+            src = Path(r["path"])
+            if src.exists():
+                shutil.move(str(src), str(dest / src.name))
+                print(f"[佳明] 已保存到数据目录：{dest / src.name}")
+                moved += 1
+        garmin_sync.clear_cache(project)
+        print(f"[佳明] 完成：下载 {moved} 个 FIT → {dest}")
+        return 0 if moved or not recs else 1
+    return 2
+
+
 def _prog(desc: str):
     """渲染进度回调：每约 5% 打印一次。"""
     state = {"last": -1, "n": None}
@@ -524,6 +601,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--subs", action="store_true", help="同时生成字幕")
     sp.add_argument("--clean-frames", action="store_true")
     sp.set_defaults(func=cmd_batch)
+
+    sp = sub.add_parser("garmin", help="佳明账号：绑定 / 查看状态 / 解绑 / "
+                        "按视频拍摄时间下载 FIT 到数据目录")
+    sp.add_argument("action", choices=["login", "status", "logout", "fetch"])
+    sp.add_argument("videos", nargs="*", help="fetch：视频文件（留空取视频目录全部）")
+    sp.add_argument("--email", help="login：佳明账号邮箱")
+    sp.add_argument("--cn", action="store_true",
+                    help="login：中国区账号（connect.garmin.cn）")
+    sp.set_defaults(func=cmd_garmin)
     return p
 
 

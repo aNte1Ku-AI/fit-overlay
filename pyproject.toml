@@ -21,6 +21,10 @@ dependencies = [
     "PySide6>=6.6",
 ]
 
+[project.optional-dependencies]
+# 佳明账号绑定 / 按视频时间自动下载 FIT（不装也能正常用手动放 FIT 的流程）
+garmin = ["garminconnect>=0.3.23"]
+
 # GPU 加速（faster-whisper CUDA）额外安装：
 #   pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
 

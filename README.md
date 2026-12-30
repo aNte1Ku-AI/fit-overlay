@@ -9,6 +9,7 @@
 - **数据挂件（跑步 / 徒步 / 骑行）**：时间卡（总用时 / 本圈·本段·本组用时 / 第几圈）、数值卡（距离、本圈距离、配速、平均配速、速度、平均速度、心率、步频、踏频、步幅、功率、平均功率、海拔、累计爬升）、曲线图（含功率曲线）、海拔剖面、轨迹图、区段名称、日期时间、实时天气事件。全部是独立挂件，可任意增删、拖拽位置、缩放、调透明度。
 - **徒步 / 骑行专用图层**：按数据文件自动识别运动类型——FIT 读 `sport/sub_sport`，GPX 读 `<type>`，没有标注时按平均速度保守推断。骑行默认挂件为 **距离 / 速度 km/h / 心率 / 踏频 rpm / 功率 W / 海拔**（无功率数据时自动换成累计爬升，不含步幅）；徒步默认挂件为 **距离 / 配速 / 心率 / 步频 spm / 累计爬升 / 海拔**；量词自动切换（骑行=圈、徒步=段、跑步=组）。挂件页顶部可随时「运动模板」一键套用跑步 / 徒步 / 骑行默认布局；若当前还是出厂默认布局，首次载入骑行或徒步数据会自动套用对应模板（外观、输出、路径设置不变）。FIT 的 `power` 字段与 GPX 轨迹点扩展里的心率 / 踏频 / 功率都会读取；跑步 / 徒步的 FIT 单侧步频会自动换算成双脚合计 spm（Garmin 写入的是 RPM 口径，例如原始 91 → 显示 182 spm）。
 - **文件输入**：支持把视频 / FIT / GPX **直接拖进窗口**（也可以拖入文件夹），或从目录选择；支持一个数据文件对应多个视频片段。
+- **佳明账号自动下载 FIT**：左栏「佳明账号…」绑定佳明账号后，添加视频会自动按拍摄时间查询佳明活动，只下载时间区段有重合的 FIT 并自动配对（不用再手动导出 FIT）；开始生成时若仍有片段缺数据会先补下载再配对。**图层生成完成、停止或关闭程序后自动删除下载的 FIT**（只删程序自己的 `runtime/garmin_cache/`，不动你「数据」目录里的文件；下次生成会自动重新下载）。密码只用于换取登录令牌、不保存；令牌存本机 `runtime/`，支持两步验证码和中国区账号（`connect.garmin.cn`）。
 - **设备与格式通用**：不挑拍摄设备——DJI（Osmo Nano / Action / Pocket / Air 等）、影石 Insta360、GoPro 等运动相机，相机，手机横拍 / 竖拍，以及录屏、剪辑软件导出的视频都能用。支持 `.mp4 .mov .m4v .mkv .avi .mts .m2ts .ts .3gp .3g2 .wmv .flv .webm .mpg .mpeg .vob .mod .tod`（ffmpeg 能解的都在列表内，拖进窗口即可）。竖拍 / 旋转元数据会自动转正，预览、透明图层、字幕坐标与合成成品方向一致；拍摄时间按「容器拍摄时间 → 文件名 `DJI_` / `VID_` / `IMG_` / `PXL_` 等」自动识别，容器把本地时间误写成 UTC 时以文件名为准；`.ts` / `.m2ts` 等格式抽帧内置兼容回退。
 - **自动对齐**：按「视频拍摄时间区段」与「FIT 记录区段」是否重合计偏移，也可以手动微调；没有 FIT 的片段仍能按视频时间显示日期 / 天气，或输出全透明。
 - **批量任务**：一次添加多条视频 / 数据，各自自动对齐、各自渲染；失败不影响其他片段；产物按 `01.mov`、`01.srt` 编号。
@@ -56,6 +57,12 @@ pip install -e .
 pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
 ```
 
+佳明账号自动下载 FIT 需要额外装一个依赖（不装不影响手动放 FIT 文件）：
+
+```bat
+pip install garminconnect
+```
+
 > 首次使用字幕功能时会自动下载 faster-whisper 模型到 `models/`（默认走 `hf-mirror.com` 镜像并禁用 Xet）。不需要字幕功能可以不下载。
 
 ### 不会装？把下面这段话发给电脑上的 AI 助手
@@ -78,6 +85,7 @@ pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
    - 下载慢或超时就换国内镜像：-i https://pypi.tuna.tsinghua.edu.cn/simple
    - 若因 CPU 太老（不支持 AVX2）装不上 onnxruntime/ctranslate2，改装：pip install fitparse gpxpy Pillow numpy imageio-ffmpeg tqdm PySide6（不用字幕功能也能正常叠加数据）
    - 检测到 NVIDIA 显卡时，再执行：.venv\Scripts\python.exe -m pip install nvidia-cublas-cu12 nvidia-cudnn-cu12（字幕 GPU 加速用，可选）
+   - 佳明账号自动下载 FIT 需要再装：.venv\Scripts\python.exe -m pip install garminconnect（可选，不装就手动放 FIT 文件）
 5. 验证安装：.venv\Scripts\python.exe -c "import fit_overlay, PySide6, numpy, PIL; print('OK')"
 6. 启动图形界面：.venv\Scripts\python.exe -m fit_overlay --project D:\fit-overlay gui
    首次启动会弹出「选择素材默认位置」：请告诉我选哪里（建议 D:\跑步素材，它会自动创建 视频/数据/图层/字幕/素材 子目录）。
@@ -115,7 +123,7 @@ python -m fit_overlay gui
 
 ## 快速上手（图形界面）
 
-1. 在左侧「任务列表」点 **管理任务…** 添加视频，或把视频 / FIT / GPX **直接拖进窗口**；数据文件会自动按时间对齐到对应视频。
+1. 在左侧「任务列表」点 **管理任务…** 添加视频，或把视频 / FIT / GPX **直接拖进窗口**；数据文件会自动按时间对齐到对应视频。如果绑定了佳明账号（左栏「佳明账号…」），直接把视频加进来即可：程序会按视频拍摄时间去佳明下载时间重合的 FIT、自动配对，生成完成后自动删除下载的 FIT。
 2. 在任务列表选中一条任务，中间出现实时预览：拖动挂件移动、滚轮缩放、点击选中。
 3. 右侧页签调整细节：
    - **挂件**：增删挂件、改位置 / 大小 / 透明度 / 样式 / 数据项；顶部「运动模板 → 跑步 / 徒步 / 骑行 → 套用」可一键换成对应运动的默认指标布局（指标下拉也会按当前运动变化：骑行为踏频 rpm / 功率 / 平均速度，没有步幅）；
@@ -197,6 +205,7 @@ fit-overlay/
 | `composite <视频> --layers a.mov b.mov --out x.mp4` | 把图层合成到视频（可 `--burn-subs`） |
 | `all <视频> <fit>` | 一键生成图层 + 字幕 + 进度条（`--layer-only` 只出图层） |
 | `batch` | 按目录批量配对，或显式指定多个视频 / FIT |
+| `garmin login\|status\|logout\|fetch` | 佳明账号：`login --email 邮箱 [--cn]` 绑定（密码不回显）；`fetch [视频…]` 按拍摄时间下载重合的 FIT 到数据目录 |
 | `gui` | 启动图形界面 |
 | `shortcut` | 在桌面创建图形界面快捷方式（Windows；可用 `--lnk 路径 --name 名称`） |
 
@@ -221,6 +230,8 @@ fit-overlay/
 
 - **徒步 / 骑行数据怎么用**：把该次运动导出的 `.fit` 或 `.gpx` 像跑步一样拖进窗口即可。程序自动识别运动类型并切换指标标签与单位（骑行：速度 km/h、踏频 rpm、功率 W；徒步：配速、步频、累计爬升）。如果当前是自定义的跑步挂件布局，到右侧「挂件」页顶部把「运动模板」选成徒步 / 骑行再点「套用」；批量任务里混有多种运动时，一条任务共用一套挂件布局，建议按运动类型分开生成。
 - **跑步步频怎么变成 170+ 了**：FIT / Garmin GPX 对跑步和徒步写入的是单侧周期/分钟（RPM 口径），程序已自动 ×2 换算成双脚合计步频（spm），与手表表盘显示一致；骑行踏频保持 rpm 不换算。
+- **佳明账号自动下载 FIT 安全吗**：密码只在绑定时用于向佳明换取登录令牌，不会写入磁盘；本机只保存登录令牌（`runtime/garmin_token.json`）和邮箱 / 昵称 / 开关（`runtime/garmin_account.json`），两者都在不进 Git 的 `runtime/` 目录。解绑会删除令牌和下载缓存。下载的 FIT 只放在 `runtime/garmin_cache/`，图层生成完成、停止或关闭程序后自动删除，不会动「数据」目录里你自己的 FIT / GPX。
+- **为什么添加视频后没自动下载到 FIT**：确认左栏显示「已绑定」且打开了自动下载；视频本身要有拍摄时间（微信导出的 `mmexport` 视频被清掉拍摄时间，无法按时间匹配）；佳明活动要与视频时间区段有重合（前后 60 秒容差）。可在日志里看「[佳明]」开头的记录；登录失效时打开「佳明账号…」重新登录即可。
 - **模型下载失败**：设置 `HF_ENDPOINT=https://hf-mirror.com`，或手动下载 faster-whisper 模型到 `models/`。
 - **AMD / Intel 显卡能用吗**：能。合成会自动探测 `h264_amf` / `h264_qsv`（不可用就用 `libx264`），图层渲染与显卡无关；但字幕加速只支持 NVIDIA CUDA，没有 N 卡时字幕走 CPU，建议在「字幕」页选 `medium` / `small`（页面会提示并给出「改用 medium」按钮）。
 - **字幕太慢**：CPU 上 `large-v3` 可能要数小时；没有 NVIDIA 显卡就选 `medium` 或 `small`。
@@ -242,6 +253,7 @@ python tests/_offset_direction_check.py
 python tests/_value_lap_check.py
 python tests/_device_compat_check.py
 python tests/_sport_check.py        # 徒步 / 骑行运动类型、功率、模板与渲染
+python tests/_garmin_check.py       # 佳明账号绑定、按视频时间下载 FIT、生成后自动删除
 ```
 
 生成供开发用的合成 FIT：

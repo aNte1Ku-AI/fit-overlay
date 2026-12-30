@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import __version__
+from . import garmin_sync
 from .aligner import align
 from .encoders import ENCODER_CHOICES
 from .ffutil import FFmpeg, VIDEO_EXTS as _VIDEO_EXTS, VIDEO_FILTER
@@ -1529,6 +1530,298 @@ def ensure_paths_configured(project, parent=None) -> bool:
     return True
 
 
+# ------------------------------------------------------------------ 佳明账号
+class _GarminAuth(QObject):
+    """后台登录佳明（换取令牌 / 提交两步验证码），避免界面卡住。"""
+    done = Signal(bool, object, str)
+
+    def __init__(self, project, action: str, **kw):
+        super().__init__()
+        self.project = Path(project)
+        self.action = action
+        self.kw = kw
+
+    def run(self):
+        try:
+            if self.action == "login":
+                res = garmin_sync.start_login(
+                    self.project, self.kw.get("email", ""),
+                    self.kw.get("password", ""),
+                    is_cn=bool(self.kw.get("is_cn", False)))
+            else:
+                res = garmin_sync.finish_login(
+                    self.project, self.kw.get("state"),
+                    self.kw.get("code", ""),
+                    email=self.kw.get("email", ""),
+                    is_cn=bool(self.kw.get("is_cn", False)))
+            self.done.emit(True, res, "")
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(False, None, str(e))
+
+
+class _GarminFetch(QObject):
+    """后台按视频时间从佳明下载 FIT 到缓存目录。"""
+    log = Signal(str)
+    done = Signal(bool, list, str)
+
+    def __init__(self, project, videos):
+        super().__init__()
+        self.project = Path(project)
+        self.videos = [Path(v) for v in videos]
+
+    def run(self):
+        try:
+            spans = []
+            ff = FFmpeg()
+            for v in self.videos:
+                try:
+                    m = ff.probe(v)
+                except Exception as e:  # noqa: BLE001
+                    self.log.emit(f"视频探测失败 {v.name}：{e}")
+                    continue
+                if m.creation_time is None:
+                    self.log.emit(f"{v.name} 没有可用拍摄时间，无法按时间下载")
+                    continue
+                spans.append({
+                    "video": str(v),
+                    "start": m.creation_time.timestamp(),
+                    "duration": float(m.duration or 0.0),
+                })
+            recs = garmin_sync.fetch_fits(self.project, spans,
+                                          log=self.log.emit)
+            self.done.emit(True, recs, "")
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(False, [], str(e))
+
+
+class GarminDialog(QDialog):
+    """佳明账号绑定 / 解绑 / 自动下载开关。"""
+
+    def __init__(self, mw):
+        super().__init__(mw)
+        self.mw = mw
+        self.setWindowTitle("佳明账号 — 自动下载 FIT")
+        self.setMinimumWidth(460)
+        self._state = None
+        self._thread = None
+        self._worker = None
+        self._acc = garmin_sync.load_account(mw.project)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(8)
+
+        self.status_lbl = QLabel("")
+        self.status_lbl.setWordWrap(True)
+        lay.addWidget(self.status_lbl)
+
+        form = QFormLayout()
+        self.ed_email = QLineEdit(self._acc.get("email", ""))
+        self.ed_email.setPlaceholderText("佳明账号邮箱")
+        self.ed_pwd = QLineEdit()
+        self.ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_pwd.setPlaceholderText("只用于换取登录令牌，不会保存")
+        self.ed_pwd.returnPressed.connect(self._on_login)
+        self.ck_cn = QCheckBox("中国区账号（connect.garmin.cn）")
+        self.ck_cn.setChecked(bool(self._acc.get("is_cn", False)))
+        form.addRow("邮箱", self.ed_email)
+        form.addRow("密码", self.ed_pwd)
+        form.addRow("", self.ck_cn)
+        lay.addLayout(form)
+
+        self.mfa_wrap = QWidget()
+        ml = QHBoxLayout(self.mfa_wrap)
+        ml.setContentsMargins(0, 0, 0, 0)
+        self.lbl_mfa = QLabel("两步验证码")
+        self.ed_mfa = QLineEdit()
+        self.ed_mfa.setPlaceholderText("佳明发到手机/邮箱的验证码")
+        self.ed_mfa.returnPressed.connect(self._on_mfa)
+        ml.addWidget(self.lbl_mfa)
+        ml.addWidget(self.ed_mfa, 1)
+        self.mfa_wrap.setVisible(False)
+        lay.addWidget(self.mfa_wrap)
+
+        self.ck_auto = QCheckBox(
+            "自动下载 FIT：按视频拍摄时间从佳明下载，生成图层后自动删除")
+        self.ck_auto.setChecked(bool(self._acc.get("auto_download", True)))
+        self.ck_auto.toggled.connect(self._on_auto)
+        lay.addWidget(self.ck_auto)
+
+        brow = QHBoxLayout()
+        self.btn_login = QPushButton("绑定并登录")
+        self.btn_login.setObjectName("primary")
+        self.btn_login.clicked.connect(self._on_login)
+        self.btn_mfa = QPushButton("提交验证码")
+        self.btn_mfa.clicked.connect(self._on_mfa)
+        self.btn_mfa.setVisible(False)
+        self.btn_unbind = QPushButton("解绑")
+        self.btn_unbind.setObjectName("danger")
+        self.btn_unbind.clicked.connect(self._on_unbind)
+        btn_close = QPushButton("关闭")
+        btn_close.clicked.connect(self.close)
+        brow.addWidget(self.btn_login)
+        brow.addWidget(self.btn_mfa)
+        brow.addStretch(1)
+        brow.addWidget(self.btn_unbind)
+        brow.addWidget(btn_close)
+        lay.addLayout(brow)
+
+        note = QLabel(
+            "说明：密码只用于向佳明换取登录令牌，不会保存在本机；登录令牌存在"
+            "本项目 runtime/ 目录。下载的 FIT 放在 runtime/garmin_cache/，"
+            "图层生成完成（或关闭程序）后自动删除，不会动你「数据」目录里自己的文件。")
+        note.setObjectName("dim")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        self._refresh()
+
+    def _refresh(self):
+        self._acc = garmin_sync.load_account(self.mw.project)
+        acc = self._acc
+        if acc.get("bound"):
+            who = acc.get("display_name") or acc.get("email") or "佳明账号"
+            region = "中国区" if acc.get("is_cn") else "国际区"
+            self.status_lbl.setText(
+                f"已绑定：{who}（{acc.get('email', '')} · {region}）")
+            self.btn_login.setText("重新登录")
+            self.btn_unbind.setEnabled(True)
+            self.ed_email.setText(acc.get("email", ""))
+        else:
+            self.status_lbl.setText(
+                "未绑定：填写佳明邮箱和密码后点「绑定并登录」。绑定后添加视频会"
+                "自动按拍摄时间下载 FIT，不用再手动导出。")
+            self.btn_login.setText("绑定并登录")
+            self.btn_unbind.setEnabled(False)
+        self.ck_auto.setChecked(bool(acc.get("auto_download", True)))
+
+    def _set_busy(self, busy: bool, text: str = ""):
+        for w in (self.ed_email, self.ed_pwd, self.ck_cn, self.ck_auto,
+                  self.ed_mfa, self.btn_mfa):
+            w.setEnabled(not busy)
+        self.btn_login.setEnabled(not busy)
+        self.btn_unbind.setEnabled(not busy and bool(self._acc.get("bound")))
+        if busy:
+            self.btn_login.setText("正在登录…")
+        elif text:
+            self.btn_login.setText(text)
+        else:
+            self._refresh()
+
+    def _run_auth(self, action: str, **kw):
+        if self._thread is not None and self._thread.isRunning():
+            return
+        self._set_busy(True)
+        self._worker = _GarminAuth(self.mw.project, action, **kw)
+        self._thread = QThread(self)
+        self._worker.moveToThread(self._thread)
+        self._thread.started.connect(self._worker.run)
+        self._worker.done.connect(self._on_auth_done)
+        self._worker.done.connect(self._thread.quit)
+        self._thread.finished.connect(self._on_auth_thread_done)
+        self._thread.finished.connect(self._thread.deleteLater)
+        self._thread.start()
+
+    def _on_auth_thread_done(self):
+        self._thread = None
+        self._worker = None
+
+    def _on_login(self):
+        if not self.ed_email.text().strip() or not self.ed_pwd.text():
+            QMessageBox.warning(self, "提示", "请填写佳明账号的邮箱和密码")
+            return
+        self.mfa_wrap.setVisible(False)
+        self.btn_mfa.setVisible(False)
+        self.status_lbl.setText("正在登录佳明…")
+        self._run_auth("login", email=self.ed_email.text().strip(),
+                       password=self.ed_pwd.text(),
+                       is_cn=self.ck_cn.isChecked())
+
+    def _on_mfa(self):
+        if not self.ed_mfa.text().strip():
+            QMessageBox.warning(self, "提示", "请输入两步验证码")
+            return
+        self.status_lbl.setText("正在验证…")
+        self._run_auth("mfa", state=self._state, code=self.ed_mfa.text(),
+                       email=self.ed_email.text().strip(),
+                       is_cn=self.ck_cn.isChecked())
+
+    def _on_auth_done(self, ok: bool, res, err: str):
+        self._set_busy(False)
+        if not ok:
+            msg = str(err or "登录失败")
+            self.mw.log(f"[佳明] 登录失败：{msg}")
+            self.status_lbl.setText(f"登录失败：{msg}")
+            QMessageBox.warning(self, "佳明登录失败", msg)
+            return
+        if isinstance(res, dict) and res.get("status") == "mfa":
+            self._state = res.get("state")
+            self.mfa_wrap.setVisible(True)
+            self.btn_mfa.setVisible(True)
+            self.btn_mfa.setEnabled(True)
+            self.ed_mfa.setFocus()
+            self.status_lbl.setText(
+                "需要两步验证：请输入佳明发到手机/邮箱的验证码，再点「提交验证码」")
+            self.mw.log("[佳明] 需要两步验证码")
+            return
+        # 绑定成功
+        self._state = None
+        self.ed_pwd.clear()
+        self.ed_mfa.clear()
+        self.mfa_wrap.setVisible(False)
+        self.btn_mfa.setVisible(False)
+        self._refresh()
+        acc = self._acc
+        who = acc.get("display_name") or acc.get("email") or "佳明账号"
+        self.mw.log(f"[佳明] 已绑定佳明账号：{who}（{acc.get('email', '')}）")
+        self.mw.status("佳明账号已绑定")
+        self.mw._refresh_garmin_ui()
+        QMessageBox.information(
+            self, "佳明账号已绑定",
+            f"已绑定：{who}（{acc.get('email', '')}）\n\n"
+            "以后添加视频会自动按拍摄时间从佳明下载 FIT，生成图层后自动删除下载的 FIT。")
+        self.mw._garmin_auto_fetch()
+
+    def _on_unbind(self):
+        ans = QMessageBox.question(
+            self, "解绑佳明账号",
+            "解绑后会删除本机保存的佳明登录令牌和下载缓存（不会影响你自己的 "
+            "FIT 文件）。确定解绑吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ans != QMessageBox.Yes:
+            return
+        try:
+            garmin_sync.logout(self.mw.project)
+        except Exception as e:  # noqa: BLE001
+            self.mw.log(f"[佳明] 解绑失败：{e}")
+        self.mw._cleanup_garmin_downloads()
+        self.mw.log("[佳明] 已解绑佳明账号")
+        self.mw.status("佳明账号已解绑")
+        self._refresh()
+        self.mw._refresh_garmin_ui()
+
+    def _on_auto(self, on: bool):
+        try:
+            garmin_sync.set_auto_download(self.mw.project, bool(on))
+        except Exception as e:  # noqa: BLE001
+            self.mw.log(f"[佳明] 保存自动下载开关失败：{e}")
+        self.mw._refresh_garmin_ui()
+        if on:
+            self.mw._garmin_auto_fetch()
+
+    def closeEvent(self, e):
+        if self._thread is not None:
+            try:
+                running = self._thread.isRunning()
+            except RuntimeError:
+                running = False
+            if running:
+                QMessageBox.information(self, "提示", "正在登录，请稍候…")
+                e.ignore()
+                return
+        super().closeEvent(e)
+
+
 class MainWindow(QMainWindow):
     _WIN_DEFAULT = (1460, 920)
     _WIN_MIN = (1180, 760)
@@ -1556,6 +1849,13 @@ class MainWindow(QMainWindow):
         self._dir_videos: list[Path] = []
         self._dir_datas: list[Path] = []
         self._pending_datas: list[Path] = []   # 先加数据、后加视频时的待配对数据
+        # 佳明账号自动下载：缓存目录里本次下载的 FIT（参与配对，生成后删除）
+        self._garmin_files: list[Path] = []
+        self._garmin_thread = None
+        self._garmin_worker = None
+        self._garmin_cbs: list = []
+        self._garmin_dlg = None
+        self._pair_then = None
         # —— 性能相关缓存 ——
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(3)
@@ -1618,6 +1918,7 @@ class MainWindow(QMainWindow):
             self.wlist.setCurrentRow(0)
         # 目录扫描/模型探测这类磁盘活挪到首帧之后，窗口立刻就能出来
         QTimer.singleShot(0, self._scan_files)
+        QTimer.singleShot(0, self._init_garmin)
         QTimer.singleShot(120, self._refresh_model_state)
         # setSizes 必须在窗口可见之后才会被采纳（否则被 sizeHint 覆盖）。
         # 历史设置可能被离屏测试写成 [0,0,0]，直接恢复会把预览区压没，
@@ -2112,6 +2413,22 @@ class MainWindow(QMainWindow):
         self.fit_summary.setObjectName("dim")
         self.fit_summary.setWordWrap(True)
         f.addWidget(self.fit_summary)
+        lay.addWidget(g)
+
+        # 佳明账号：绑定后按视频拍摄时间自动下载 FIT，生成图层后自动删除
+        g = QGroupBox("佳明账号（自动下载 FIT）")
+        f = QVBoxLayout(g)
+        f.setSpacing(6)
+        self.garmin_lbl = QLabel("未绑定（手动放 FIT 文件）")
+        self.garmin_lbl.setObjectName("dim")
+        self.garmin_lbl.setWordWrap(True)
+        f.addWidget(self.garmin_lbl)
+        self.btn_garmin = QPushButton("佳明账号…")
+        self.btn_garmin.setObjectName("ghost")
+        self.btn_garmin.setToolTip(
+            "绑定佳明账号：按视频拍摄时间自动下载 FIT 并配对，生成图层后自动删除下载的 FIT")
+        self.btn_garmin.clicked.connect(self._open_garmin_dialog)
+        f.addWidget(self.btn_garmin)
         lay.addWidget(g)
 
         # 对齐
@@ -2698,6 +3015,157 @@ class MainWindow(QMainWindow):
     _SUBKEY = {"视频": "video", "数据": "data", "图层": "layers",
                "字幕": "subs", "素材": "assets"}
 
+    # ------------------------------------------------------------ 佳明账号 / 自动下载
+    def _init_garmin(self):
+        """启动时清掉上次残留的自动下载 FIT，并刷新账号状态。"""
+        try:
+            removed = garmin_sync.clear_cache(self.project)
+            if removed:
+                self.log(f"[佳明] 启动时清理上次残留的下载 FIT {len(removed)} 个")
+        except Exception:  # noqa: BLE001
+            pass
+        self._refresh_garmin_ui()
+
+    def _refresh_garmin_ui(self):
+        if not hasattr(self, "garmin_lbl"):
+            return
+        try:
+            acc = garmin_sync.load_account(self.project)
+        except Exception:  # noqa: BLE001
+            acc = {"bound": False}
+        if acc.get("bound"):
+            who = acc.get("display_name") or acc.get("email") or "佳明账号"
+            auto = "自动下载开" if acc.get("auto_download", True) else "自动下载关"
+            self.garmin_lbl.setText(
+                f"已绑定：{who} · {auto}\n（生成图层后自动删除下载的 FIT）")
+            self.btn_garmin.setText("佳明账号（已绑定）")
+        else:
+            self.garmin_lbl.setText("未绑定（手动放 FIT 文件）")
+            self.btn_garmin.setText("佳明账号…")
+        if self._garmin_dlg is not None and self._garmin_dlg.isVisible():
+            self._garmin_dlg._refresh()
+
+    def _open_garmin_dialog(self):
+        dlg = self._garmin_dlg
+        if dlg is None:
+            dlg = GarminDialog(self)
+            self._garmin_dlg = dlg
+        else:
+            dlg._refresh()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def _garmin_auto_enabled(self) -> bool:
+        try:
+            acc = garmin_sync.load_account(self.project)
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(acc.get("bound") and acc.get("auto_download", True))
+
+    def _start_garmin_fetch(self, videos, on_done=None):
+        """后台从佳明下载 videos 对应时间的 FIT；完成时调用 on_done(ok, recs, err)。"""
+        if on_done is not None:
+            self._garmin_cbs.append(on_done)
+        if self._garmin_thread is not None and self._garmin_thread.isRunning():
+            return
+        if not videos:
+            cbs, self._garmin_cbs = self._garmin_cbs, []
+            for cb in cbs:
+                QTimer.singleShot(0, lambda c=cb: c(True, [], ""))
+            return
+        self._garmin_worker = _GarminFetch(self.project, videos)
+        self._garmin_thread = QThread(self)
+        self._garmin_worker.moveToThread(self._garmin_thread)
+        self._garmin_thread.started.connect(self._garmin_worker.run)
+        self._garmin_worker.log.connect(lambda m: self.log(f"[佳明] {m}"))
+        self._garmin_worker.done.connect(self._on_garmin_fetched)
+        self._garmin_worker.done.connect(self._garmin_thread.quit)
+        self._garmin_thread.finished.connect(
+            lambda t=self._garmin_thread: self._on_garmin_thread_done(t))
+        self._garmin_thread.finished.connect(self._garmin_thread.deleteLater)
+        self._garmin_thread.start()
+
+    def _on_garmin_thread_done(self, t=None):
+        if t is not None and t is not self._garmin_thread:
+            return
+        self._garmin_thread = None
+        self._garmin_worker = None
+
+    def _on_garmin_fetched(self, ok: bool, recs, err: str):
+        self._garmin_worker = None
+        added = 0
+        if ok:
+            for r in recs or []:
+                try:
+                    p = Path(r["path"])
+                except (TypeError, KeyError):
+                    continue
+                if p.exists() and p not in self._garmin_files:
+                    self._garmin_files.append(p)
+                    added += 1
+            if added:
+                self.log(f"[佳明] 已下载 {added} 个 FIT 到缓存（生成图层后自动删除）")
+        cbs, self._garmin_cbs = self._garmin_cbs, []
+        for cb in cbs:
+            try:
+                cb(bool(ok), list(recs or []), str(err or ""))
+            except Exception as e:  # noqa: BLE001
+                self.log(f"[佳明] 处理下载结果出错：{e}")
+
+    def _garmin_auto_fetch(self):
+        """绑定了佳明且开启自动下载时：为还没有 FIT 的任务按时间下载并重配。"""
+        if not self._garmin_auto_enabled():
+            return
+        missing = [t["video"] for t in self.task_list
+                   if (not t.get("fit")) or (not Path(t["fit"]).exists())]
+        if not missing:
+            return
+        self.log(f"[佳明] 按视频拍摄时间下载 FIT（{len(missing)} 个视频）…")
+        self.status("正在从佳明下载 FIT…")
+
+        def _after(ok, recs, err):
+            if not ok:
+                self.log(f"[佳明] 下载失败：{err}（可手动放 FIT 文件）")
+                self.status("佳明下载失败（可手动放 FIT 文件）")
+                return
+            if recs:
+                self.log(f"[佳明] 共下载 {len(recs)} 个 FIT，按时间轴配对…")
+                self._pair_unassigned()
+            else:
+                self.log("[佳明] 没有找到与视频拍摄时间重合的活动"
+                         "（无数据片段将输出全透明）")
+                self.status("就绪")
+
+        self._start_garmin_fetch(missing, _after)
+
+    def _cleanup_garmin_downloads(self):
+        """删除自动下载的 FIT，并把指向这些缓存的配对清掉（下次生成自动重下）。"""
+        try:
+            removed = garmin_sync.clear_cache(self.project)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"[佳明] 清理下载的 FIT 失败：{e}")
+            return []
+        if removed:
+            self.log(f"[佳明] 已自动删除下载的 FIT {len(removed)} 个")
+        dead = {str(p.resolve()) for p in removed}
+        changed = False
+        for t in self.task_list:
+            f = t.get("fit")
+            if f and str(Path(f).resolve()) in dead:
+                t["fit"] = None
+                t["offset"] = None
+                t["auto_offset"] = None
+                t["manual"] = False
+                t["align_note"] = "已删除自动下载的 FIT，下次生成会重新下载"
+                changed = True
+        self._garmin_files = [p for p in getattr(self, "_garmin_files", [])
+                              if p.exists()]
+        if changed:
+            self._reload_task_table()
+        return removed
+
     def _scan_files(self):
         """启动时扫描目录，结果只供「按时间对齐」使用，不自动塞进任务表。"""
         def scan(key, exts):
@@ -2711,7 +3179,8 @@ class MainWindow(QMainWindow):
                     "添加视频/数据后会自动按真实时间对齐")
 
     def _data_pool(self) -> list[Path]:
-        """数据候选池 = 启动扫描 + 手动添加/待配对的 + 数据目录里最新的文件。
+        """数据候选池 = 启动扫描 + 手动添加/待配对的 + 数据目录里最新的文件
+        + 本次从佳明自动下载的 FIT（缓存文件排最后，同分时优先用户自己的文件）。
 
         每次调用都重列目录，Garmin 后来同步进来的 FIT 也能被自动对齐用上。
         """
@@ -2724,7 +3193,16 @@ class MainWindow(QMainWindow):
             for f in sorted(d.iterdir()):
                 if f.suffix.lower() in _DATA_EXTS:
                     pool.setdefault(str(f.resolve()), f)
-        return [pool[k] for k in sorted(pool)]
+        out = [pool[k] for k in sorted(pool)]
+        for p in getattr(self, "_garmin_files", []):
+            p = Path(p)
+            if not p.exists():
+                continue
+            key = str(p.resolve())
+            if key not in pool:
+                pool[key] = p
+                out.append(p)
+        return out
 
     def _video_pool(self) -> list[Path]:
         """视频候选池 = 启动扫描 + 已添加任务里的外部视频 + 视频目录最新文件。"""
@@ -2850,12 +3328,24 @@ class MainWindow(QMainWindow):
             self.log(f"[任务] 添加 {added} 个视频，共 {len(self.task_list)} 条任务")
             # 新视频加入后：后台按真实时间轴对齐全部任务（绝不按目录顺序乱塞）
             self._pair_unassigned()
+            # 绑定了佳明且开启自动下载：按视频拍摄时间拉取 FIT 再自动配对
+            self._garmin_auto_fetch()
 
-    def _pair_unassigned(self):
-        """后台按真实时间轴给任务表对齐数据（添加视频/数据后自动跑）。"""
+    def _pair_unassigned(self, then=None):
+        """后台按真实时间轴给任务表对齐数据（添加视频/数据后自动跑）。
+
+        then: 可选回调，本次配对结果落地后在主线程调用（用于「先下载 → 配对 →
+        开始生成」的串联）。
+        """
+        if then is not None:
+            self._pair_then = then
         vids = [Path(t["video"]) for t in self.task_list]
         datas = self._data_pool()
         if not vids or not datas:
+            cb = getattr(self, "_pair_then", None)
+            self._pair_then = None
+            if cb is not None:
+                QTimer.singleShot(0, cb)
             return
         self._pair_token += 1
         self.status("按真实时间轴对齐数据…")
@@ -2916,7 +3406,11 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示",
                                     f"视频目录里没有找到视频：\n{self.paths['video']}")
             return
-        self._dir_videos, self._dir_datas = vids, datas
+        self._dir_videos = vids
+        # _dir_datas 只留用户自己的文件：佳明下载缓存的 FIT 生成后会删除，
+        # 不能混进长期数据池（它们仍通过 _garmin_files 参与本次配对）。
+        self._dir_datas = [d for d in datas
+                           if not garmin_sync.is_cached_file(self.project, d)]
         existing = {str(Path(t["video"]).resolve()): t for t in self.task_list}
         tasks = [{
             "video": str(p.resolve()),
@@ -2935,6 +3429,18 @@ class MainWindow(QMainWindow):
 
     def _on_paired(self, token: int, pairs, logs: list, err: str,
                    merge: bool = False, align_info: list | None = None):
+        if token != self._pair_token:
+            return
+        cb = getattr(self, "_pair_then", None)
+        self._pair_then = None
+        try:
+            self._apply_paired(token, pairs, logs, err, merge, align_info)
+        finally:
+            if cb is not None:
+                QTimer.singleShot(0, cb)
+
+    def _apply_paired(self, token: int, pairs, logs: list, err: str,
+                      merge: bool = False, align_info: list | None = None):
         if token != self._pair_token:
             return
         for m in logs:
@@ -4486,6 +4992,48 @@ class MainWindow(QMainWindow):
             self.ck_composite.setChecked(False)
         if not self._confirm_heavy_render():
             return
+        # 佳明账号自动下载：有任务缺 FIT（首次添加 / 上次生成后已自动删除）
+        # → 先按视频时间下载并重新配对，配好再开始渲染。
+        if self._garmin_auto_enabled():
+            missing = [t["video"] for t in self.task_list
+                       if (not t.get("fit")) or (not Path(t["fit"]).exists())]
+            if missing:
+                if self._garmin_thread is not None and self._garmin_thread.isRunning():
+                    QMessageBox.information(self, "提示",
+                                            "正在从佳明下载 FIT，请等几秒后再点「开始生成」")
+                    return
+                self.btn_start.setEnabled(False)
+                self.log(f"[佳明] 开始生成前先下载 {len(missing)} 个视频对应的 FIT…")
+                self.status("正在从佳明下载 FIT…")
+
+                def _after(ok, recs, err):
+                    if not ok:
+                        self.log(f"[佳明] 下载失败：{err}")
+                        ans = QMessageBox.question(
+                            self, "佳明下载失败",
+                            f"从佳明下载 FIT 失败：\n{err}\n\n是否仍要继续生成？"
+                            "（没有数据的片段会输出全透明图层）",
+                            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                        if ans != QMessageBox.Yes:
+                            self.btn_start.setEnabled(True)
+                            self.status("已取消")
+                            return
+                        self._launch_batch()
+                        return
+                    if recs:
+                        self.log(f"[佳明] 下载 {len(recs)} 个 FIT，按时间轴配对后开始生成…")
+                        self._pair_unassigned(then=self._launch_batch)
+                        return
+                    self.log("[佳明] 没有找到与视频时间重合的活动，"
+                             "继续生成（无数据片段输出全透明）")
+                    self._launch_batch()
+
+                self._start_garmin_fetch(missing, _after)
+                return
+        self._launch_batch()
+
+    def _launch_batch(self):
+        """真正启动批量渲染线程（on_start 完成佳明下载/配对后调用）。"""
         self._save_layout()
         self.prog_bar.setValue(0)
         self.btn_start.setEnabled(False)
@@ -4610,6 +5158,8 @@ class MainWindow(QMainWindow):
         self.btn_stop.setEnabled(False)
         self.status(text)
         self.log(f"[{'完成' if ok else '结束'}] {text}")
+        # 无论成功、失败还是被停止：本次从佳明下载的 FIT 用完即删
+        self._cleanup_garmin_downloads()
         if not ok:
             return
         self.prog_bar.setValue(100)
@@ -4717,6 +5267,15 @@ class MainWindow(QMainWindow):
         if self._thread and self._thread.isRunning():
             self._thread.quit()
             self._thread.wait(1500)
+        # 佳明下载缓存：生成没在跑时直接清掉；正在跑的话由 _on_done 清理
+        try:
+            if self._garmin_thread is not None and self._garmin_thread.isRunning():
+                self._garmin_thread.quit()
+                self._garmin_thread.wait(800)
+            if not (self._thread and self._thread.isRunning()):
+                garmin_sync.clear_cache(self.project)
+        except Exception:  # noqa: BLE001
+            pass
         self._pool.clear()          # 丢弃还没开跑的预览/加载任务
         self._pool.waitForDone(2000)
         super().closeEvent(e)
